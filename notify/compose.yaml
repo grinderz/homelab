@@ -3,7 +3,7 @@
 # (rendered by dotfiles from the private toml). See README.md.
 services:
   notify:
-    image: caronc/apprise:1.5
+    image: caronc/apprise:2.2
     container_name: notify
     restart: unless-stopped
     environment:
