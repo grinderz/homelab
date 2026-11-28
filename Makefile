@@ -58,9 +58,12 @@ stacks: ## List stacks
 
 # never sent to the host; under --delete (without --delete-excluded) excluded
 # paths are also left alone on the receiver
-# config/store/: apprise's persistent storage dir (APPRISE_STORAGE_DIR), the
-# notify container creates it on the host
-DEPLOY_EXCLUDES := .git .claude .idea .DS_Store /local.mk config/store/
+DEPLOY_EXCLUDES := .git .claude .idea .DS_Store /local.mk
+# a stack's config/ is shared with its container, which keeps runtime state
+# there (apprise: store/, .scheduler.pid, *.guard): --delete never removes
+# anything under it on the host, while the repo's files still go in. A file
+# dropped from a config/ here has to be removed on the host by hand
+DEPLOY_KEEP := config/**
 # host state that must never be overwritten or deleted from here: .env, the
 # compose.override.yaml with host-specific mounts, the filters and the rendered
 # service configs (config/*.yml) are filled on the host, rclone rewrites
@@ -73,6 +76,7 @@ DEPLOY_PROTECT := .env compose.override.yaml config/rclone.conf config/*.filter 
 DEPLOY_RSYNC = rsync -av --delete --no-owner --no-group \
 	$(foreach e,$(DEPLOY_EXCLUDES),--exclude=$(e)) \
 	$(foreach p,$(DEPLOY_PROTECT),--exclude=$(p) --filter='P $(p)') \
+	$(foreach k,$(DEPLOY_KEEP),--filter='P $(k)') \
 	./ "$(DEPLOY_HOST):$(DEPLOY_PATH)/"
 
 .PHONY: deploy.diff
