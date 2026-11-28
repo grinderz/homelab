@@ -1,48 +1,96 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
+  "description": [
+    "Renovate on GitHub updates the container images of every compose stack, workflow actions, pre-commit hooks, the pre-commit version of the Makefile and the ShellCheck release used in CI. A postgres major moves by hand."
+  ],
+  "extends": [
+    "config:recommended",
+    ":semanticCommitTypeAll(chore)"
+  ],
   "timezone": "Europe/Istanbul",
-  "schedule": ["before 9am on saturday"],
-  "dependencyDashboard": true,
-  "semanticCommits": "enabled",
-  "semanticCommitType": "chore",
-  "semanticCommitScope": "deps",
-  "labels": ["deps"],
+  "schedule": [
+    "every weekend"
+  ],
   "prConcurrentLimit": 5,
+  "semanticCommits": "enabled",
+  "baseBranchPatterns": [
+    "master"
+  ],
+  "enabledManagers": [
+    "docker-compose",
+    "github-actions",
+    "pre-commit",
+    "custom.regex"
+  ],
   "pre-commit": {
     "enabled": true
   },
+  "branchPrefix": "renovate/",
+  "labels": [
+    "dependencies"
+  ],
   "packageRules": [
     {
+      "description": "pre-commit hooks in their own PR",
+      "matchManagers": [
+        "pre-commit"
+      ],
+      "groupName": "pre-commit hooks"
+    },
+    {
       "description": "A postgres major is a dump/restore done by hand (miniflux/README.md), no PR for it",
-      "matchPackageNames": ["postgres"],
-      "matchUpdateTypes": ["major"],
+      "matchPackageNames": [
+        "postgres"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
       "enabled": false
     },
     {
       "description": "Image minor/patch bumps of every stack in one weekly PR",
-      "matchManagers": ["docker-compose"],
-      "matchUpdateTypes": ["minor", "patch"],
+      "matchManagers": [
+        "docker-compose"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
       "groupName": "container images"
     },
     {
       "description": "Majors one per image, never auto-grouped",
-      "matchManagers": ["docker-compose"],
-      "matchUpdateTypes": ["major"],
+      "matchManagers": [
+        "docker-compose"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
       "groupName": null
-    },
-    {
-      "description": "Tooling pins (pre-commit hooks) in their own PR",
-      "matchManagers": ["pre-commit"],
-      "groupName": "pre-commit hooks"
     }
   ],
   "customManagers": [
     {
       "customType": "regex",
+      "description": "pre-commit, run through uvx at the version of the Makefile",
+      "managerFilePatterns": [
+        "/^Makefile$/"
+      ],
+      "matchStrings": [
+        "PRE_COMMIT_VERSION \\?= (?<currentValue>\\S+)"
+      ],
+      "depNameTemplate": "pre-commit",
+      "datasourceTemplate": "pypi"
+    },
+    {
+      "customType": "regex",
       "description": "shellcheck release installed by the CI lint job",
-      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
-      "matchStrings": ["SHELLCHECK_VERSION: (?<currentValue>\\S+)"],
+      "managerFilePatterns": [
+        "/^\\.github/workflows/ci\\.yml$/"
+      ],
+      "matchStrings": [
+        "SHELLCHECK_VERSION: (?<currentValue>\\S+)"
+      ],
       "depNameTemplate": "koalaman/shellcheck",
       "datasourceTemplate": "github-releases",
       "extractVersionTemplate": "^v(?<version>.+)$"
