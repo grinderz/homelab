@@ -58,7 +58,9 @@ stacks: ## List stacks
 
 # never sent to the host; under --delete (without --delete-excluded) excluded
 # paths are also left alone on the receiver
-DEPLOY_EXCLUDES := .git .claude .idea .DS_Store /local.mk
+# config/store/: apprise's persistent storage dir (APPRISE_STORAGE_DIR), the
+# notify container creates it on the host
+DEPLOY_EXCLUDES := .git .claude .idea .DS_Store /local.mk config/store/
 # host state that must never be overwritten or deleted from here: .env, the
 # compose.override.yaml with host-specific mounts, the filters and the rendered
 # service configs (config/*.yml) are filled on the host, rclone rewrites
