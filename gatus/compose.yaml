@@ -3,7 +3,7 @@
 # cloud-sync reports heartbeats to it. See README.md.
 services:
   gatus:
-    image: twinproduction/gatus:v5.37.0
+    image: twinproduction/gatus:v5.38.0
     container_name: gatus
     restart: unless-stopped
     environment:
