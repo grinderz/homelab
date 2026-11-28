@@ -18,7 +18,7 @@ DEPLOY_PATH ?=
 # every directory with a compose.yaml is a stack
 STACKS := $(patsubst %/compose.yaml,%,$(wildcard */compose.yaml))
 
-PRE_COMMIT_VERSION ?= 4.6
+PRE_COMMIT_VERSION ?= 4.7.0
 PRE_COMMIT ?= uvx pre-commit@$(PRE_COMMIT_VERSION)
 SHELLCHECK_EXCLUDE := -path ./.git
 
