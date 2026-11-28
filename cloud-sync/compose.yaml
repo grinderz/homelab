@@ -11,6 +11,8 @@ services:
       REMOTES: ${REMOTES:-yandex gdrive}
       INTERVAL: ${INTERVAL:-6h}
       HISTORY_DAYS: ${HISTORY_DAYS:-365}
+      SYNC_CHECKERS: ${SYNC_CHECKERS:-4}
+      SYNC_TPSLIMIT: ${SYNC_TPSLIMIT:-4}
       HEARTBEAT_URL: ${HEARTBEAT_URL:-}
       HEARTBEAT_TOKEN: ${HEARTBEAT_TOKEN:-}
       NOTIFY_URL: ${NOTIFY_URL:-http://notify:8000/notify/homelab}

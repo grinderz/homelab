@@ -47,8 +47,10 @@ rclone sync "$remote:" "$data" "$@" \
     --log-file "$log" --log-level NOTICE \
     --stats 10m --stats-one-line --stats-log-level NOTICE \
     --fast-list \
+    --checkers "${SYNC_CHECKERS:-4}" \
+    --tpslimit "${SYNC_TPSLIMIT:-4}" --tpslimit-burst "${SYNC_TPSLIMIT:-4}" \
     --timeout 1m --contimeout 30s \
-    --retries 5 --low-level-retries 3
+    --retries 5 --retries-sleep 1m --low-level-retries 3
 rc=$?
 
 find "$hist" -mindepth 1 -maxdepth 1 -type d -name '20??-??-??' -mtime +"$HISTORY_DAYS" \
