@@ -1,7 +1,7 @@
 # Feed reader: miniflux with its own postgres. See README.md.
 services:
   miniflux:
-    image: miniflux/miniflux:2.3.5
+    image: miniflux/miniflux:2.3.6
     container_name: miniflux
     restart: unless-stopped
     depends_on:
