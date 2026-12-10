@@ -3,7 +3,7 @@
 # backrest/UI afterwards. See README.md.
 services:
   backrest:
-    image: garethgeorge/backrest:v1.14
+    image: garethgeorge/backrest:v1.15
     container_name: backrest
     restart: unless-stopped
     # root: reads every appdata dir regardless of owner, writes the repo as
