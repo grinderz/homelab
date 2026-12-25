@@ -1,11 +1,14 @@
-# Backups of the server itself: backrest (web UI over restic). Repos and plans
-# live in config/config.json, seeded once from the dotfiles render and owned by
-# backrest/UI afterwards. See README.md.
+# Backrest provides a web UI over restic. The homelab profile supplies
+# config/config.json for the first start. Backrest owns /data/config.json
+# and subsequent UI changes. See README.md.
 services:
   backrest:
-    image: garethgeorge/backrest:v1.14
+    image: garethgeorge/backrest:v1.15.1
     container_name: backrest
     restart: unless-stopped
+    depends_on:
+      quiesce:
+        condition: service_healthy
     # root: reads every appdata dir regardless of owner, writes the repo as
     # nobody:users is not needed (restic repo is backrest's own)
     environment:
@@ -16,16 +19,59 @@ services:
       XDG_CACHE_HOME: /cache
     # seed the config on the first start only; later edits (UI or backrest
     # itself) stay in /data. To re-seed: delete /data/config.json
-    entrypoint: ["/bin/sh", "-c", "[ -f /data/config.json ] || cp /seed/config.json /data/config.json; exec /backrest"]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -e /data/config.json ]; then
+          if [ ! -f /seed/config.json ] || [ ! -s /seed/config.json ]; then
+            echo 'Missing Backrest seed' >&2
+            exit 1
+          fi
+          tmp=$$(mktemp /data/.seed.XXXXXXXX)
+          trap 'rm -f "$$tmp"' EXIT
+          cat /seed/config.json > "$$tmp"
+          mv "$$tmp" /data/config.json
+          trap - EXIT
+        fi
+        test -f /data/config.json && test -s /data/config.json || exit 1
+        exec /backrest
     ports:
       - "${PORT:-9898}:9898"
     volumes:
-      - ${DATA_DIR}:/data
-      - ${CACHE_DIR}:/cache
-      - ./config/config.json:/seed/config.json:ro
-      - ${REPO_DIR}:/repos/local
+      - type: bind
+        source: ${DATA_DIR:?}
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CACHE_DIR:?}
+        target: /cache
+        bind:
+          create_host_path: false
+      # rsync replaces the seed via rename. A directory mount follows the
+      # replacement on the next backup.configure.
+      - type: bind
+        source: ./config
+        target: /seed
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${REPO_DIR:?}
+        target: /repos/local
+        bind:
+          create_host_path: false
       # sources, read-only; the paths inside match the plans in config.json
-      - /mnt/user/appdata:/userdata/appdata:ro
+      - type: bind
+        source: ${APPDATA_DIR:?}
+        target: /userdata/appdata
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./bin:/opt/quiesce:ro
+      - quiesce-control:/run/quiesce:ro
+      - quiesce-tickets:/var/lib/backup-hooks
       - /etc/localtime:/etc/localtime:ro
     networks:
       - default
@@ -35,6 +81,38 @@ services:
       interval: 1m
       timeout: 10s
       retries: 3
+
+  # Only Quiesce has the Docker socket. Backrest uses its private control socket.
+  quiesce:
+    image: ghcr.io/grinderz/quiesce:0.2.0
+    container_name: quiesce
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["serve", "--manage", "--config", "/etc/quiesce.yaml"]
+    volumes:
+      - type: bind
+        source: ./quiesce.yaml
+        target: /etc/quiesce.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - quiesce-control:/run/quiesce
+      - quiesce-state:/var/lib/quiesce
+    healthcheck:
+      test: ["CMD", "/quiesce", "status", "--socket", "/run/quiesce/control.sock", "--json"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  quiesce-control:
+  quiesce-state:
+  quiesce-tickets:
 
 networks:
   proxy:

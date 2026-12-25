@@ -1,0 +1,96 @@
+# Gatus checks and push endpoints. Alerts go to the notify stack.
+{{- $m := .homelab.gatus_monitor }}
+storage:
+  type: sqlite
+  path: /data/data.db
+  caching: true
+
+web:
+  port: 8080
+
+alerting:
+  custom:
+    url: "http://notify:8000/notify/homelab"
+    method: POST
+    headers:
+      Content-Type: application/json
+    body: |
+      {"title": "[ALERT_TRIGGERED_OR_RESOLVED] [ENDPOINT_GROUP]/[ENDPOINT_NAME]", "body": "[ALERT_DESCRIPTION]\n[RESULT_ERRORS]", "tag": "primary"}
+    placeholders:
+      ALERT_TRIGGERED_OR_RESOLVED:
+        TRIGGERED: "DOWN"
+        RESOLVED: "UP"
+    default-alert:
+      enabled: true
+      failure-threshold: {{ default 3 (get $m "failure_threshold") }}
+      success-threshold: {{ default 2 (get $m "success_threshold") }}
+      send-on-resolved: true
+      description: {{ default "check failed" (get $m "description") | quote }}
+
+endpoints:
+{{- range $m.endpoints }}
+  - name: {{ .name | toYaml | trim }}
+    group: {{ .group | toYaml | trim }}
+    url: {{ .url | quote }}
+    interval: {{ default "1m" (get . "interval") | toYaml | trim }}
+{{- if hasKey . "doh" }}
+    client:
+      timeout: {{ $m.doh.timeout_ms }}ms
+      ignore-redirect: true
+{{- end }}
+{{- with get . "headers" }}
+    headers:
+{{- range $h, $v := . }}
+      {{ $h | toYaml | trim }}: {{ $v | quote }}
+{{- end }}
+{{- end }}
+{{- with get . "dns" }}
+    dns:
+      query-name: {{ .query_name | quote }}
+      query-type: {{ .query_type | quote }}
+{{- end }}
+    conditions:
+{{- $c := get . "conditions" }}
+{{- if $c }}
+{{- range $c }}
+      - {{ . | quote }}
+{{- end }}
+{{- else if hasKey . "dns" }}
+      - "[DNS_RCODE] == NOERROR"
+{{- else if or (hasPrefix "icmp://" .url) (hasPrefix "tcp://" .url) }}
+      - "[CONNECTED] == true"
+{{- else }}
+      - "[STATUS] == 200"
+{{- end }}
+    alerts:
+      - type: custom
+{{- with get . "failure_threshold" }}
+        failure-threshold: {{ . }}
+{{- end }}
+{{- with get . "success_threshold" }}
+        success-threshold: {{ . }}
+{{- end }}
+{{- end }}
+
+# push endpoints: POST /api/v1/endpoints/<group>_<name>/external?success=…
+# with the bearer token; heartbeat = alert when no update arrives in time
+external-endpoints:
+{{- if $m.external }}
+{{- $token := includeTemplate "passp" $m.token }}
+{{- if not (trim $token) }}{{ fail "Missing Gatus heartbeat token" }}{{ end }}
+{{- range $m.external }}
+  - name: {{ .name | toYaml | trim }}
+    group: {{ .group | toYaml | trim }}
+    token: {{ $token | quote }}
+{{- /* A native timeout writes a synthetic result that masks missing reports. */}}
+{{- if ne .heartbeat "daily" }}
+    heartbeat:
+      interval: {{ .heartbeat | toYaml | trim }}
+{{- end }}
+    alerts:
+      # one failed or missed run is already the news (a run per day)
+      - type: custom
+        failure-threshold: 1
+        success-threshold: 1
+{{- end }}
+{{- end }}

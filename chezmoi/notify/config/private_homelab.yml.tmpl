@@ -1,0 +1,12 @@
+# Apprise channels for this host. Passwords come from passp.
+# Tags: primary = default channel, fallback = tried when primary fails,
+# critical = every channel at once.
+urls:
+{{- if not .homelab.notify_channels }}{{ fail "Missing notification channels" }}{{ end }}
+{{- range .homelab.notify_channels }}
+{{- $u := includeTemplate "passp" .url }}
+{{- if not (trim $u) }}{{ fail "Missing notification channel URL" }}{{ end }}
+  # {{ .name }}
+  - {{ $u | toJson }}:
+      - tag: {{ join ", " .tags }}
+{{- end }}

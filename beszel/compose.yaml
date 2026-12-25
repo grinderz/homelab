@@ -1,8 +1,17 @@
 # Server monitoring: beszel hub (web UI, sqlite in DATA_DIR) + the agent for
 # this host. See README.md.
+# Both minimal images need the host's zone database to resolve TZ.
+x-zoneinfo: &zoneinfo
+  type: bind
+  source: ${ZONEINFO_DIR:-/usr/share/zoneinfo}
+  target: /usr/share/zoneinfo
+  read_only: true
+  bind:
+    create_host_path: false
+
 services:
   beszel:
-    image: henrygd/beszel:0.21
+    image: henrygd/beszel:0.21.2
     container_name: beszel
     restart: unless-stopped
     environment:
@@ -10,7 +19,8 @@ services:
     ports:
       - "${PORT:-8090}:8090"
     volumes:
-      - ${DATA_DIR}:/beszel_data
+      - *zoneinfo
+      - ${DATA_DIR:?}:/beszel_data
     networks:
       - default
       - proxy
@@ -21,7 +31,7 @@ services:
       retries: 3
 
   beszel-agent:
-    image: henrygd/beszel-agent:0.21
+    image: henrygd/beszel-agent:0.21.2
     container_name: beszel-agent
     restart: unless-stopped
     # host network: the agent reports the host's interfaces and listens on
@@ -34,8 +44,9 @@ services:
       KEY: ${AGENT_KEY}
       FILESYSTEM: /
     volumes:
+      - *zoneinfo
       - /var/run/docker.sock:/var/run/docker.sock:ro
-      - ${DATA_DIR}/agent:/var/lib/beszel-agent
+      - ${DATA_DIR:?}/agent:/var/lib/beszel-agent
       # extra disks (one bind per disk under /extra-filesystems/<label>) are
       # host-specific and come from compose.override.yaml, see README.md
     healthcheck:

@@ -1,0 +1,9 @@
+# Miniflux settings from the selected profile, e.g. [data.hosts.nas.miniflux].
+{{- range $k, $v := .homelab.miniflux }}
+{{- $value := includeTemplate "passp" (toString $v) }}
+{{- if or (eq $k "DB_PASSWORD") (eq $k "ADMIN_PASSWORD") }}
+{{- /* Compose interpolates dollars even in double-quoted .env values. */}}
+{{- $value = $value | replace "$" "$$" | quote }}
+{{- end }}
+{{ $k }}={{ $value }}
+{{- end }}

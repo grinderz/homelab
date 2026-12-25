@@ -1,6 +1,11 @@
-# Repo-local override of ~/.config/homelab/config.mk (which dotfiles renders
-# from [data.homelab] in the private chezmoi.toml): cp local.mk.example
-# local.mk (gitignored, never deployed)
+# Only for standalone deployment without HOST. Copy to local.mk (gitignored).
+# In managed mode use HOST=nas and keep only optional SSH settings here.
 # ssh alias of the docker host and the working copy of this repo on it
 DEPLOY_HOST := myserver
-DEPLOY_PATH := /opt/homelab
+# Dedicated deployment directory only. Files at matching paths are updated.
+DEPLOY_PATH := /srv/appdata/homelab
+# Optional SSH command for Compose and rsync (defaults to ssh).
+# No shell expansion. Use $(HOME) for paths and env NAME=value ssh for assignments.
+# DEPLOY_SSH := ssh -F $(HOME)/.ssh/config
+# Standalone checkouts only. Use local stack files instead of a chezmoi render.
+SECRETS_SOURCE := .

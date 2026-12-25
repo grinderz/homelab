@@ -1,7 +1,7 @@
 # Cloud -> server mirror. See README.md.
 services:
   cloud-sync:
-    image: rclone/rclone:1.76
+    image: rclone/rclone:1.76.1
     container_name: cloud-sync
     restart: unless-stopped
     user: "${PUID:-0}:${PGID:-0}"
@@ -15,13 +15,13 @@ services:
       SYNC_TPSLIMIT: ${SYNC_TPSLIMIT:-4}
       HEARTBEAT_URL: ${HEARTBEAT_URL:-}
       HEARTBEAT_TOKEN: ${HEARTBEAT_TOKEN:-}
-      NOTIFY_URL: ${NOTIFY_URL:-http://notify:8000/notify/homelab}
+      NOTIFY_URL: ${NOTIFY_URL-http://notify:8000/notify/homelab}
       NOTIFY_OK: ${NOTIFY_OK:-}
     volumes:
       - ./config:/config/rclone
       - ./scripts:/scripts:ro
-      - ${DATA_DIR}:/data
-      - ${HISTORY_DIR}:/history
+      - ${DATA_DIR:?}:/data
+      - ${HISTORY_DIR:?}:/history
     networks:
       - default
       - proxy

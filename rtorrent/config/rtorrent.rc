@@ -1,0 +1,44 @@
+# Loaded after the image's .rtlocal.rc, which sets up SCGI, d.data_path,
+# the incoming peer port and /data/rtorrent/.session.
+directory.default.set = /downloads
+system.file_name.allow_legacy_utf8.set = true
+system.umask.set = 0002
+pieces.hash.on_completion.set = yes
+pieces.memory.max.set = 2048M
+pieces.preload.type.set = 2
+schedule = low_diskspace, 60, 60, ((close_low_diskspace,1000M))
+
+throttle.max_downloads.global.set = 300
+throttle.max_uploads.global.set = 300
+throttle.global_down.max_rate.set_kb = 0
+throttle.global_up.max_rate.set_kb = 2100
+throttle.max_downloads.set = 50
+throttle.max_uploads.set = 50
+throttle.min_peers.normal.set = 99
+throttle.max_peers.normal.set = 100
+throttle.min_peers.seed.set = -1
+throttle.max_peers.seed.set = -1
+protocol.encryption.set = handshake_allow,stream_allow
+protocol.pex.set = yes
+dht.mode.set = disable
+trackers.numwant.set = 100
+network.http.ssl_verify_peer.set = yes
+network.http.ssl_verify_host.set = yes
+
+# Watch the nine inboxes every ten seconds. Add stopped, set the label and
+# remove the submitted .torrent after import. Keep the copy in the session.
+schedule = watch_tv,10,10,"load.normal=/incoming/tv/*.torrent,d.custom1.set=tv,d.delete_tied="
+schedule = watch_music,11,10,"load.normal=/incoming/music/*.torrent,d.custom1.set=music,d.delete_tied="
+schedule = watch_ebook,12,10,"load.normal=/incoming/ebook/*.torrent,d.custom1.set=ebook,d.delete_tied="
+schedule = watch_iso,13,10,"load.normal=/incoming/iso/*.torrent,d.custom1.set=iso,d.delete_tied="
+schedule = watch_movie,14,10,"load.normal=/incoming/movie/*.torrent,d.custom1.set=movie,d.delete_tied="
+schedule = watch_software,15,10,"load.normal=/incoming/software/*.torrent,d.custom1.set=software,d.delete_tied="
+schedule = watch_animation,16,10,"load.normal=/incoming/animation/*.torrent,d.custom1.set=animation,d.delete_tied="
+schedule = watch_ns_games,17,10,"load.normal=/incoming/ns-games/*.torrent,d.custom1.set=ns-games,d.delete_tied="
+schedule = watch_old_games,18,10,"load.normal=/incoming/old-games/*.torrent,d.custom1.set=old-games,d.delete_tied="
+
+# Release open files first. A failed execute.throw stops the command chain
+# before d.directory.set. For multi-file torrents rTorrent appends the name.
+method.set_key = event.download.finished,move_complete,"d.close.directly=; execute.throw=/bin/sh,/homelab/scripts/move-complete.sh,$d.data_path=,$d.custom1=,$d.name=; d.directory.set=(cat,/,(d.custom1)); d.save_full_session="
+
+# Ordinary removal retains the files. ruTorrent offers explicit data deletion.

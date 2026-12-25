@@ -8,6 +8,14 @@
 # host-specific mounts, rendered like .env
 */compose.override.yaml
 *.log
+/notify/config/store/
+/notify/config/.scheduler.pid
+/notify/config/*.guard
 # laptop-side config, see local.mk.example
 /local.mk
+/chezmoi.toml
+/config.mk
+# The Compose host installs the client from the Quiesce container.
+/backrest/bin/quiesce
+.idea/
 .DS_Store

@@ -1,0 +1,50 @@
+# A missing bind must fail startup instead of creating an empty share.
+x-bind: &bind
+  type: bind
+  bind:
+    create_host_path: false
+
+services:
+  rtorrent:
+    image: crazymax/rtorrent-rutorrent:5.3.25-0.16.28
+    container_name: rtorrent
+    restart: unless-stopped
+    stop_grace_period: 2m
+    entrypoint: ["/bin/sh", "/homelab/scripts/entrypoint.sh"]
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-UTC}
+      RT_INC_PORT: ${PEER_PORT:-51413}
+      XMLRPC_SIZE_LIMIT: 2M
+      # The image imports .rtlocal.rc first. Use our config in preference
+      # to the default .rtorrent.rc it creates inside writable /data.
+      XDG_CONFIG_HOME: /homelab
+      RU_REMOVE_CORE_PLUGINS: autotools
+    ports:
+      # Unset defaults to loopback. An explicit WEB_BIND= uses Docker's host binding.
+      - "${WEB_BIND-127.0.0.1}:${PORT:-81}:8080"
+      - "${PEER_PORT:-51413}:${PEER_PORT:-51413}/tcp"
+    ulimits:
+      nofile:
+        soft: 32000
+        hard: 40000
+    volumes:
+      - { <<: *bind, source: ./config, target: /homelab/rtorrent, read_only: true }
+      - { <<: *bind, source: ./scripts, target: /homelab/scripts, read_only: true }
+      - { <<: *bind, source: "${STATE_DIR:?}/data", target: /data }
+      - { <<: *bind, source: "${STATE_DIR:?}/passwd", target: /passwd }
+      - { <<: *bind, source: "${INCOMING_DIR:?}", target: /incoming }
+      - { <<: *bind, source: "${DOWNLOADS_DIR:?}", target: /downloads }
+      - { <<: *bind, source: "${TV_DIR:?}", target: /tv }
+      - { <<: *bind, source: "${MUSIC_DIR:?}", target: /music }
+      - { <<: *bind, source: "${EBOOK_DIR:?}", target: /ebook }
+      - { <<: *bind, source: "${ISO_DIR:?}", target: /iso }
+      - { <<: *bind, source: "${MOVIE_DIR:?}", target: /movie }
+      - { <<: *bind, source: "${SOFTWARE_DIR:?}", target: /software }
+      - { <<: *bind, source: "${ANIMATION_DIR:?}", target: /animation }
+      - { <<: *bind, source: "${NS_GAMES_DIR:?}", target: /ns-games }
+      - { <<: *bind, source: "${OLD_GAMES_DIR:?}", target: /old-games }
+      - { <<: *bind, source: "${MUSIC_LIB_DIR:?}", target: /music-lib }
+      - { <<: *bind, source: "${EBOOK_LIB_DIR:?}", target: /ebook-lib }
+      - { <<: *bind, source: "${TV_LIB_DIR:?}", target: /tv-lib }

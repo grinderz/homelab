@@ -1,0 +1,21 @@
+# Komodo settings from the selected host profile.
+{{- range $k, $v := .homelab.komodo }}
+{{- $value := includeTemplate "passp" (toString $v) }}
+{{- /* Registration stays open until the first user exists. Check the
+       actual bootstrap values, including secrets resolved by passp.
+       Go len counts bytes, while the password minimum counts characters. */}}
+{{- if and (eq $k "ADMIN_USERNAME") $value }}
+{{- if or (not (regexMatch "^[a-zA-Z0-9._@-]{1,100}$" $value)) (regexMatch "^[a-fA-F0-9]{24}$" $value) (has $value (list "Action" "System" "Procedure")) }}
+{{- fail "Invalid Komodo administrator name" }}
+{{- end }}
+{{- else if eq $k "ADMIN_PASSWORD" }}
+{{- if or (not (trim $value)) (not (regexMatch "^.{8,}$" $value)) (gt (len $value) 72) }}
+{{- fail "Invalid Komodo administrator password" }}
+{{- end }}
+{{- else if and (eq $k "JWT_SECRET") (or (not (trim $value)) (lt (len $value) 32)) }}
+{{- fail "Invalid Komodo JWT secret" }}
+{{- else if and (eq $k "DATABASE_PASSWORD") (not (trim $value)) }}
+{{- fail "Missing Komodo database password" }}
+{{- end }}
+{{ $k }}={{ $value | replace "$" "$$" | quote }}
+{{- end }}

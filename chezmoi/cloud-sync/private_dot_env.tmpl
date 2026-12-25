@@ -1,0 +1,4 @@
+# cloud-sync settings from the selected host profile.
+{{- range $k, $v := .homelab.cloud_sync }}
+{{ $k }}={{ includeTemplate "passp" (toString $v) }}
+{{- end }}

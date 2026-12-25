@@ -13,24 +13,65 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # docker compose (lint.compose) and go (actionlint hook) come with the
-  # ubuntu runner, uvx runs pre-commit at the version pinned in the Makefile.
+  # docker compose (lint.compose and test) and go (actionlint hook) come with the
+  # ubuntu runner, uvx runs Ruff and pre-commit at the versions pinned in the Makefile.
   # shellcheck is pinned instead of the runner's package: the findings differ
   # between releases, the pin keeps CI and the workstations on the same ruleset
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
-      SHELLCHECK_VERSION: 0.11.0
+      # Renovate updates the version and the Linux x86_64 archive checksum together.
+      SHELLCHECK_VERSION: 0.12.0
+      SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
 
-      - name: install shellcheck
+      - name: Install ShellCheck
+        working-directory: ${{ runner.temp }}
         run: |
-          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" \
-            | sudo tar -xJ --strip-components=1 -C /usr/local/bin "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
-          shellcheck --version
+          release="shellcheck-v${SHELLCHECK_VERSION}"
+          archive="$release.linux.x86_64.tar.xz"
+          curl -fsSLo "$archive" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/$archive"
+          echo "$SHELLCHECK_SHA256  $archive" | sha256sum --check --strict
+          tar -xJf "$archive" "$release/shellcheck"
+          echo "$RUNNER_TEMP/$release" >> "$GITHUB_PATH"
 
       - name: lint
         run: make lint
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - name: Install chezmoi for templates
+        working-directory: ${{ runner.temp }}
+        env:
+          CHEZMOI_VERSION: 2.75.0
+          CHEZMOI_SHA256: b98d9f3b398399417924a8f999b36a3bad6f970d0758897f7299abf437e18f84
+        run: |
+          archive="chezmoi_${CHEZMOI_VERSION}_linux_amd64.tar.gz"
+          curl -fsSLO "https://github.com/twpayne/chezmoi/releases/download/v${CHEZMOI_VERSION}/$archive"
+          echo "$CHEZMOI_SHA256  $archive" | sha256sum --check
+          mkdir -p chezmoi-bin
+          tar -xzf "$archive" -C chezmoi-bin chezmoi
+          ./chezmoi-bin/chezmoi --version
+          echo "$RUNNER_TEMP/chezmoi-bin" >> "$GITHUB_PATH"
+
+      - name: test
+        run: make test
+
+      - name: Validate the backup plan with the configured Quiesce image
+        run: make backup.validate
