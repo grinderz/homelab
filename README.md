@@ -467,7 +467,8 @@ Store the local restic repository on a separate disk. Snapshots include
 the stopped PostgreSQL cluster, any available Miniflux dumps, Beszel's
 SQLite databases and rTorrent state. Backrest contributes only `/data/config.json`
 from its runtime directory. The 14 torrent data mounts stay excluded.
-Keep Komodo's runtime data outside this snapshot. Follow the
+Keep Komodo's runtime data outside this snapshot. Set Komodo's required
+`BACKUP_DIR` to a dedicated directory on the backup disk. Follow the
 [separate recovery steps](komodo/README.md#backups) for the MongoDB
 backup and the keys needed to use it.
 The separate `cloud` plan covers the local mirrors and dated history

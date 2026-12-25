@@ -22,14 +22,14 @@ Make always manages Komodo itself and delivers the application files.
   A successful startup on an older processor does not establish support.
   The WiredTiger cache is 256 MiB. Allow additional memory for the database
   process, filesystem cache, health checks and the management services.
-- Keep both Komodo directories private, persistent and separate from
+- Keep all three Komodo directories private, persistent and separate from
   `DEPLOY_PATH`, other stacks' data, cloud mirrors, the restic repository
   and every Backrest source, including `backrest_mounts`. The managed
   profile checks path names. Check the actual mounts and aliases on the host.
   Keep the agent workspace clear of its container's `/config/keys` and
   Docker socket. Only Periphery needs access to the socket.
 
-On a **fresh host**, verify the intended disk is mounted first. Create the
+On a **fresh host**, verify the data and backup disks are mounted first. Create the
 directories as root on the Docker host. Adapt these paths to the profile.
 The MongoDB entrypoint sets the ownership of its own data directories.
 
@@ -37,7 +37,7 @@ The MongoDB entrypoint sets the ownership of its own data directories.
 test -S /var/run/docker.sock &&
   install -d -m 0700 /srv/komodo/data /srv/komodo/agent &&
   install -d -m 0700 /srv/komodo/data/mongo /srv/komodo/data/mongo-config \
-    /srv/komodo/data/core-keys /srv/komodo/data/agent-keys /srv/komodo/data/backups
+    /srv/komodo/data/core-keys /srv/komodo/data/agent-keys /srv/db-dumps/komodo
 ```
 
 Compose refuses to create missing bind sources. If a directory disappears
@@ -49,7 +49,10 @@ database and new keys.
 
 1. Copy the `[data.hosts.nas.komodo]` section of the
    [example](../chezmoi.example.toml) to the selected host's private TOML.
-   Set `DATA_DIR`, `PERIPHERY_ROOT_DIRECTORY`, `TZ` and `SERVER_NAME`.
+   Set `DATA_DIR`, `BACKUP_DIR`, `PERIPHERY_ROOT_DIRECTORY`, `TZ` and `SERVER_NAME`.
+   Core writes logical dumps directly to `BACKUP_DIR`, mounted as `/backups`.
+   Use a dedicated directory on a different physical disk from MongoDB.
+   The database and keys remain under `DATA_DIR`.
    Use an IANA time zone such as `Europe/Istanbul`. Compose passes it to
    Core as `KOMODO_TIMEZONE` for schedules and to its
    [backup CLI](https://github.com/moghtech/komodo/blob/v2.4.0/bin/cli/src/timezone.rs)
@@ -515,7 +518,7 @@ New installations schedule it daily and retain 14 completed backups by
 default. The existing Backrest plan covers deployed settings. It does
 not copy Komodo dumps or keys or stop MongoDB.
 
-1. Copy the full dated folder from `DATA_DIR/backups` to separate storage.
+1. Copy the full dated folder from `BACKUP_DIR` to separate storage.
    Check its [COMPLETE marker](https://komo.do/docs/setup/backup#completion)
    and compare the listed collections with the copied files. A folder with
    only `STARTED` is incomplete. The optional latest `Stats.gz` lives one
@@ -529,13 +532,29 @@ not copy Komodo dumps or keys or stop MongoDB.
    backup if a rotation overlapped it. Save any local agent workspace files
    you need to recover separately.
 
+### Moving existing dumps
+
+`BACKUP_DIR` is required. Before upgrading an existing deployment, check
+the current Core mount for `/backups` and pick a window between jobs.
+On installations that used `DATA_DIR/backups`, copy that directory's
+contents, including the shared statistics file, to the new private
+directory. Preserve ownership and permissions. Verify the copy before
+switching mounts.
+
+Apply the profile, review and deploy the Komodo stack, then send its
+settings as in [Setup](#setup). Recreate only Core with
+`make up.komodo HOST=nas ARGS='--no-deps --wait core'`. Check the
+actual mount and run **Backup Core Database**. Verify the new completed
+dump includes the expected stacks and procedures before retiring the old
+copy. The new backup replaces the shared `Stats.gz`.
+
 ### Restore
 
 Use an isolated host and a fresh **empty** database. The
 [restore operation](https://komo.do/docs/setup/backup#restore) merges documents
 and leaves unrelated ones in place. Restore the same stack versions, host
 settings, matching keys and a complete dated directory under
-`DATA_DIR/backups`. Follow Setup through `secrets.push`. Leave Core and
+`BACKUP_DIR`. Follow Setup through `secrets.push`. Leave Core and
 Periphery stopped. From the workstation, start only MongoDB and open a
 one-off shell in the Core image on the internal database network.
 

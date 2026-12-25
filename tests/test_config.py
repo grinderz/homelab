@@ -310,6 +310,7 @@ class ProfileConfigTest(unittest.TestCase):
             "gatus": ("DATA_DIR",),
             "komodo": (
                 "DATA_DIR",
+                "BACKUP_DIR",
                 "PERIPHERY_ROOT_DIRECTORY",
                 "DATABASE_PASSWORD",
                 "ADMIN_PASSWORD",
@@ -532,12 +533,26 @@ class ProfileConfigTest(unittest.TestCase):
         )
         self.assertIn("komodo", self.cli(ok=False).stderr.lower())
 
+    def test_komodo_backups_stay_out_of_runtime_and_deployment_directories(self):
+        module = runpy.run_path(str(SCRIPT))
+        komodo = module["profile"](self.config, "nas")["komodo"]
+        deploy = "/srv/deploy/homelab"
+        for root in (komodo["DATA_DIR"], komodo["PERIPHERY_ROOT_DIRECTORY"], deploy):
+            for path in (root, f"{root}/backups", str(Path(root).parent)):
+                with (
+                    self.subTest(path=path),
+                    self.assertRaisesRegex(SystemExit, "BACKUP_DIR"),
+                ):
+                    module["validate_storage"](
+                        {"deploy_path": deploy, "komodo": komodo | {"BACKUP_DIR": path}}
+                    )
+
     def test_komodo_stays_out_of_service_data_and_extra_backrest_mounts(self):
         module = runpy.run_path(str(SCRIPT))
         settings = module["profile"](self.config, "nas")
         settings["backrest_mounts"]["/other/exports"] = "/userdata/appdata/exports"
         check = module["validate_storage"]
-        for key in ("DATA_DIR", "PERIPHERY_ROOT_DIRECTORY"):
+        for key in ("DATA_DIR", "BACKUP_DIR", "PERIPHERY_ROOT_DIRECTORY"):
             for path in (
                 "/srv/cloud/gdrive/komodo",
                 "/srv/cloud-history",
@@ -726,6 +741,7 @@ class ProfileConfigTest(unittest.TestCase):
         self.reader("passp", """printf '%s %s\n' "$2" 'quoted # "$OTHER"'""")
         values = tomllib.loads(EXAMPLE.read_text())["data"]["hosts"]["nas"]["komodo"]
         values["TZ"] = "Europe/Istanbul"
+        values["BACKUP_DIR"] = "/srv/custom/komodo"
         with patch.dict(os.environ, self.env, clear=True):
             output = runpy.run_path(str(SCRIPT))["render"](
                 {"komodo": values}, self.home, self.home
@@ -777,6 +793,10 @@ class ProfileConfigTest(unittest.TestCase):
         keys = next(v for v in core["volumes"] if v["target"] == "/agent-keys")
         self.assertTrue(keys["read_only"])
         self.assertIn(keys["source"], [v["source"] for v in agent["volumes"]])
+        backups = next(v for v in core["volumes"] if v["target"] == "/backups")
+        self.assertEqual(backups["source"], values["BACKUP_DIR"])
+        self.assertFalse(backups.get("read_only", False))
+        self.assertNotIn(values["BACKUP_DIR"], json.dumps([mongo, agent]))
 
     def render_yaml(self, template, settings):
         # Parse the rendered YAML with chezmoi itself, including on CI.
