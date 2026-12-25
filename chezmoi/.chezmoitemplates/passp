@@ -1,0 +1,23 @@
+{{- /* Only the first line is the secret. Preserve spaces and check the
+       reader's exit status before accepting any output. */ -}}
+{{- $read := `
+set -eu
+if command -v passp >/dev/null 2>&1; then
+    value=$(passp show "$1")
+else
+    export PASSWORD_STORE_DIR="${PASSWORD_STORE_DIR:-$HOME/sync/pass}"
+    value=$(pass show "$1")
+fi
+printf '%s\n' "$value" | head -n 1
+` -}}
+{{- $result := . -}}
+{{- $pattern := `\{\{passp:[^{}]+\}\}` -}}
+{{- if contains "{{passp:" (regexReplaceAll $pattern . "") }}{{ fail "Malformed passp entry" }}{{ end -}}
+{{- range regexFindAll $pattern . -1 -}}
+{{- $name := . | trimPrefix "{{passp:" | trimSuffix "}}" -}}
+{{- if hasPrefix "-" $name }}{{ fail "Invalid passp entry" }}{{ end -}}
+{{- $value := output "sh" "-c" $read "passp" $name | trimSuffix "\n" -}}
+{{- if or (eq $value "") (eq $value "MISSING") }}{{ fail "Empty or missing homelab secret" }}{{ end -}}
+{{- $result = replace . $value $result -}}
+{{- end -}}
+{{- $result -}}

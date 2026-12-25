@@ -1,4 +1,7 @@
-# Real file: config/rclone.conf (gitignored). Tokens come from the laptop:
+# Runtime file on the host: cloud-sync/config/rclone.conf.
+# For the nas profile, seed it from the private pulled directory in README.md.
+# For standalone deployment, use cloud-sync/config/rclone.conf in the checkout.
+# Obtain tokens on a workstation:
 #   rclone authorize yandex
 #   rclone authorize drive <unpadded base64 of {"client_id":..,"client_secret":..,"scope":"drive.readonly"}>, see README
 [yandex]

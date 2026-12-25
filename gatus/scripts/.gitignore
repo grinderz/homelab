@@ -1,0 +1,2 @@
+# Keep the directory in scoped deployments. Only deploy.images installs this copy.
+/komodo-image.sh

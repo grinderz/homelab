@@ -1,0 +1,73 @@
+{{- /* Backrest seeds its repository and plans on the first start.
+       Both failure channels cover partial snapshots (WARNING). */ -}}
+{{- $s := .homelab.backrest_seed }}
+{{- $pw := includeTemplate "passp" $s.repo_password }}
+{{- $tok := includeTemplate "passp" $s.gatus_token }}
+{{- if or (eq (trim $pw) "") (eq (trim $tok) "") }}
+{{- fail "Backrest requires a repository password and a Gatus token" }}
+{{- end }}
+{
+  "modno": 1,
+  "version": 4,
+  "instance": "homelab",
+  "auth": { "disabled": true },
+  "repos": [
+    {
+      "id": "local",
+      "uri": "/repos/local",
+      "password": {{ $pw | toJson }},
+      "autoInitialize": {{ default false (get $s "auto_initialize") | toJson }},
+      "autoUnlock": true,
+      "prunePolicy": { "schedule": { "cron": "0 4 * * 1", "clock": "CLOCK_LOCAL" }, "maxUnusedPercent": 10 },
+      "checkPolicy": { "schedule": { "cron": "0 5 1 * *", "clock": "CLOCK_LOCAL" }, "readDataSubsetPercent": 10 }
+    }
+  ],
+  "plans": [
+{{- range $i, $p := $s.plans }}
+{{- if $i }},{{ end }}
+    {
+      "id": {{ $p.id | quote }},
+      "repo": "local",
+      "paths": {{ toJson $p.paths }},
+      "excludes": {{ toJson (default (list) (get $p "excludes")) }},
+      "schedule": { "cron": {{ $p.cron | quote }}, "clock": "CLOCK_LOCAL" },
+      "retention": { "policyTimeBucketed": { "daily": {{ dig "daily" 7 $p }}, "weekly": {{ dig "weekly" 4 $p }}, "monthly": {{ dig "monthly" 6 $p }} } },
+      "skipIfUnchanged": true,
+      "hooks": [
+{{- if eq $p.id "appdata" }}
+{{- /* configure.py replaces this exact hook only after validating the plan. */}}
+        {
+          "conditions": ["CONDITION_SNAPSHOT_START"],
+          "onError": "ON_ERROR_FATAL",
+          "actionCommand": {
+            "command": "echo 'Run make backup.configure before appdata backups' >&2\nexit 1"
+          }
+        },
+{{- end }}
+        {
+          "conditions": ["CONDITION_SNAPSHOT_ERROR", "CONDITION_ANY_ERROR", "CONDITION_SNAPSHOT_WARNING"],
+          "onError": "ON_ERROR_IGNORE",
+          "actionShoutrrr": {
+            "shoutrrrUrl": "generic+http://notify:8000/notify/homelab?template=json&messagekey=body&titlekey=title&$tag=primary",
+            "template": "backrest: {{ "{{ .Plan.Id }}" }} {{ "{{ .EventName .Event }}" }}\n{{ "{{ .ShellEscape .Error }}" }}"
+          }
+        },
+        {
+          "conditions": ["CONDITION_SNAPSHOT_SUCCESS"],
+          "onError": "ON_ERROR_IGNORE",
+          "actionCommand": {
+            "command": "wget -qO- -T 10 --post-data '' --header 'Authorization: Bearer {{ $tok }}' 'http://gatus:8080/api/v1/endpoints/{{ $p.gatus_key }}/external?success=true' >/dev/null"
+          }
+        },
+        {
+          "conditions": ["CONDITION_SNAPSHOT_ERROR", "CONDITION_SNAPSHOT_WARNING"],
+          "onError": "ON_ERROR_IGNORE",
+          "actionCommand": {
+            "command": "wget -qO- -T 10 --post-data '' --header 'Authorization: Bearer {{ $tok }}' 'http://gatus:8080/api/v1/endpoints/{{ $p.gatus_key }}/external?success=false&error=snapshot' >/dev/null"
+          }
+        }
+      ]
+    }
+{{- end }}
+  ]
+}

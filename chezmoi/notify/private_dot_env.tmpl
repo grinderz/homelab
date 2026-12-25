@@ -1,0 +1,4 @@
+# notify settings from the selected host profile.
+{{- range $k, $v := .homelab.notify }}
+{{ $k }}={{ $v }}
+{{- end }}

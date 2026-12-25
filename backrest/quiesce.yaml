@@ -1,0 +1,29 @@
+version: 1
+
+# Only PostgreSQL gates other services. The remaining health checks run
+# once per minute and can complete independently after Docker starts them.
+targets:
+  miniflux-db:
+    docker: {compose: {project: miniflux, service: db}}
+    ready: healthy
+  miniflux:
+    docker: {compose: {project: miniflux, service: miniflux}}
+    requires: [miniflux-db]
+    exit_codes: [0, 143]
+  miniflux-db-dump:
+    docker: {compose: {project: miniflux, service: db-dump}}
+    requires: [miniflux-db]
+  rtorrent:
+    docker: {compose: {project: rtorrent, service: rtorrent}}
+  beszel:
+    docker: {compose: {project: beszel, service: beszel}}
+    exit_codes: [0, 143]
+  beszel-agent:
+    docker: {compose: {project: beszel, service: beszel-agent}}
+    exit_codes: [0, 143]
+
+plans:
+  appdata:
+    targets: [rtorrent, miniflux-db-dump, miniflux, miniflux-db, beszel-agent, beszel]
+    hook_owner:
+      docker: {compose: {project: backrest, service: backrest}}

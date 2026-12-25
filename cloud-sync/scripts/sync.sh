@@ -1,8 +1,8 @@
 #!/bin/sh
 # sync.sh <remote>: mirror <remote>: into /data/<remote>.
 # Deleted or overwritten files land in /history/<remote>/<date>; those older than
-# $HISTORY_DAYS are pruned. $HEARTBEAT_URL (gatus external endpoint, %s = the
-# remote) gets the result after every run with $HEARTBEAT_TOKEN as bearer, so
+# $HISTORY_DAYS are pruned after a successful sync. $HEARTBEAT_URL (gatus
+# external endpoint, %s = the remote) gets the result with $HEARTBEAT_TOKEN, so
 # gatus alerts on a failed or a missing run.
 # $NOTIFY_URL (the notify stack, Apprise) gets a message on failure, tag
 # primary, then fallback if the gateway reports a delivery failure; with
@@ -53,8 +53,11 @@ rclone sync "$remote:" "$data" "$@" \
     --retries 5 --retries-sleep 1m --low-level-retries 3
 rc=$?
 
-find "$hist" -mindepth 1 -maxdepth 1 -type d -name '20??-??-??' -mtime +"$HISTORY_DAYS" \
-    -exec rm -rf {} + 2>/dev/null
+# Keep the last recoverable versions throughout a remote outage.
+if [ "$rc" -eq 0 ]; then
+    find "$hist" -mindepth 1 -maxdepth 1 -type d -name '20??-??-??' -mtime +"$HISTORY_DAYS" \
+        -exec rm -rf {} + 2>/dev/null
+fi
 
 echo "$(date '+%F %T') $remote: done rc=$rc" | tee -a "$log"
 if [ "$rc" -ne 0 ]; then
@@ -66,8 +69,17 @@ elif [ "${NOTIFY_OK:-}" = 1 ]; then
     notify primary "cloud-sync: $remote ok" "${stats:-done}" || true
 fi
 if [ -n "${HEARTBEAT_URL:-}" ]; then
+    # Match Gatus config/key/key.go for the endpoint name. Other callback
+    # URLs, rclone names, filters and storage paths use the original name.
+    name=$remote
+    case "$HEARTBEAT_URL" in
+        */api/v1/endpoints/*%s*/external)
+            # Gatus lowercases the entire key on lookup, including Unicode.
+            name=$(printf '%s' "$remote" | LC_ALL=C tr '[:upper:]' '[:lower:]' | tr '/_., #+&' '-')
+            ;;
+    esac
     # shellcheck disable=SC2059  # %s in the URL is the remote slot by design
-    hb=$(printf "$HEARTBEAT_URL" "$remote")
+    hb=$(printf "$HEARTBEAT_URL" "$name")
     ok=true; [ "$rc" -eq 0 ] || ok=false
     wget -qO- -T 10 --post-data "" --header "Authorization: Bearer ${HEARTBEAT_TOKEN:-}" \
         "$hb?success=$ok&error=$(urlenc "rc=$rc")" >/dev/null 2>&1 \

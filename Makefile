@@ -1,41 +1,103 @@
 MAKEFLAGS += --warn-undefined-variables
 
+MIN_MAKE_VERSION := 4.4.1
+MAKE_VERSIONS := $(shell printf '%s\n' '$(MAKE_VERSION)' '$(MIN_MAKE_VERSION)' | sort -V)
+ifneq ($(.SHELLSTATUS),0)
+$(error Cannot check the GNU Make version without a working sort -V)
+endif
+ifneq ($(firstword $(MAKE_VERSIONS)),$(MIN_MAKE_VERSION))
+$(error GNU Make $(MIN_MAKE_VERSION) or newer is required (found $(MAKE_VERSION)). On macOS use Homebrew gmake)
+endif
+
 .ONESHELL:
 .SHELLFLAGS := -o errtrace -o pipefail -o noclobber -o errexit -o nounset -c
 SHELL := bash
 
-# host config: ~/.config/homelab/config.mk (rendered by dotfiles/chezmoi from
-# [data.homelab] in the private chezmoi.toml), overridden by a repo-local
-# local.mk (gitignored, see local.mk.example). CLI variables still win
-XDG_CONFIG_HOME ?= $(HOME)/.config
--include $(XDG_CONFIG_HOME)/homelab/config.mk
+# Optional standalone settings and workstation SSH options. Never load the
+# former shared render automatically. A named profile owns its whole target.
 -include local.mk
+HOMELAB_CONFIG ?= $(HOME)/sync/homelab/chezmoi.toml
+XDG_CONFIG_HOME ?=
+XDG_STATE_HOME ?=
+SECRETS_SOURCE ?=
+quote = '$(subst ','"'"',$(1))'
+CHECK_PYTHON := python3 -I -c 'import sys; sys.version_info >= (3, 14) or sys.exit("Python 3.14+ is required on the workstation")'
+PROFILE := python3 -IB scripts/profile.py
+REMOTE = python3 -IB scripts/deploy.py $(call quote,$@)
+PROFILE_ARGS := $(call quote,$(value HOST)) $(call quote,$(HOMELAB_CONFIG))
+ifneq ($(origin HOST),undefined)
+ifneq ($(origin HOST),command line)
+$(error Supply HOST explicitly on the make command line)
+endif
+ifneq ($(filter command,$(origin DEPLOY_HOST) $(origin DEPLOY_PATH) $(origin SECRETS_SOURCE)),)
+$(error Do not mix HOST with standalone DEPLOY_HOST, DEPLOY_PATH or SECRETS_SOURCE)
+endif
+# Read both fields from the same TOML snapshot. The separator is a tab
+# so repeated spaces in the deployment directory survive Make expansion.
+override target := $(shell $(CHECK_PYTHON) && $(PROFILE) target $(PROFILE_ARGS))
+ifneq ($(.SHELLSTATUS),0)
+$(error Cannot load the homelab deployment target)
+endif
+tab := $(shell printf '\t')
+override DEPLOY_HOST := $(firstword $(target))
+override DEPLOY_PATH := $(subst $(DEPLOY_HOST)$(tab),,$(target))
+# Also pass overrides defined only in local.mk to the profile verifier.
+export HOST HOMELAB_CONFIG XDG_CONFIG_HOME XDG_STATE_HOME
+else
+HOST :=
+export PULL_DIR := .
+endif
 
-# ssh alias of the docker host and the working copy of this repo on it
+# Treat paths supplied by the shell literally, including any dollar signs.
+# The configuration files may still use Make variables to build the path.
 DEPLOY_HOST ?=
 DEPLOY_PATH ?=
-
-# every directory with a compose.yaml is a stack
-STACKS := $(patsubst %/compose.yaml,%,$(wildcard */compose.yaml))
-
-PRE_COMMIT_VERSION ?= 4.7.0
-PRE_COMMIT ?= uvx pre-commit@$(PRE_COMMIT_VERSION)
-SHELLCHECK_EXCLUDE := -path ./.git
-
+ifneq ($(origin DEPLOY_PATH),file)
+override DEPLOY_PATH := $(value DEPLOY_PATH)
+endif
+DEPLOY_SSH ?= ssh
 ARGS ?=
+export DEPLOY_HOST DEPLOY_PATH DEPLOY_SSH SECRETS_SOURCE ARGS
+# Emergency recovery is a per-command decision, never a workstation default.
+ifneq ($(origin KOMODO_BYPASS),undefined)
+ifneq ($(origin KOMODO_BYPASS),command line)
+$(error Supply KOMODO_BYPASS=1 explicitly on the make command line)
+endif
+ifneq ($(value KOMODO_BYPASS),1)
+$(error Only KOMODO_BYPASS=1 is valid for emergency recovery)
+endif
+export KOMODO_BYPASS
+endif
+ifneq ($(origin KOMODO_REVIEWED),undefined)
+ifneq ($(origin KOMODO_REVIEWED),command line)
+$(error Supply KOMODO_REVIEWED explicitly on the make command line)
+endif
+export KOMODO_REVIEWED
+endif
 
-define Deploy/Check
-	@if [ -z "$(DEPLOY_HOST)" ] || [ -z "$(DEPLOY_PATH)" ]; then
-		echo " - DEPLOY_HOST / DEPLOY_PATH not set, see local.mk.example"
-		exit 1
-	fi
-endef
+# Include linked stack directories so the transfer checks can reject them.
+COMPOSE_CANDIDATES := $(addsuffix /compose.yaml,$(wildcard *))
+override export STACKS := $(patsubst %/compose.yaml,%,$(wildcard $(COMPOSE_CANDIDATES)))
 
-# $(1): stack, $(2): compose arguments
-define Remote/Compose
-	$(Deploy/Check)
-	ssh -t $(DEPLOY_HOST) 'cd $(DEPLOY_PATH)/$(1) && docker compose $(2)'
-endef
+# Restrict both ends of rsync to an existing stack when requested. An empty
+# or misspelled selection must never turn into a full deploy.
+ifneq ($(origin STACK),undefined)
+ifneq ($(words $(STACK)),1)
+$(error Specify one stack from: $(STACKS))
+endif
+ifeq ($(filter $(STACKS),$(STACK)),)
+$(error Unknown stack '$(STACK)'. Choose from: $(STACKS))
+endif
+override export STACK := $(strip $(STACK))
+endif
+
+PRE_COMMIT_VERSION ?= 4.7
+PRE_COMMIT ?= uvx pre-commit@$(PRE_COMMIT_VERSION)
+RUFF_VERSION ?= 0.17.8
+RUFF ?= uvx ruff@$(RUFF_VERSION)
+SHELLCHECK_EXCLUDE := -path ./.git
+TEST_DIRS := tests backrest/tests cloud-sync/tests miniflux/tests rtorrent/tests
+PYTHON_DIRS := scripts backrest/scripts $(TEST_DIRS)
 
 
 ##@ General
@@ -53,119 +115,116 @@ stacks: ## List stacks
 	@printf '%s\n' $(STACKS)
 
 
+##@ Local configuration
+
+
+.PHONY: config.check config.status config.diff config.apply config.verify
+config.check: ## Validate HOST and render in memory
+config.status: ## List changed filenames for HOST
+config.diff: ## Show changes by type without printing secrets
+config.apply: ## Apply the selected profile locally (interactive)
+config.verify: ## Check file contents, modes and stale files
+config.check config.status config.diff config.apply config.verify: | check.python
+	@$(PROFILE) $(@:config.%=%) $(PROFILE_ARGS)
+
+
 ##@ Deploy
 
 
-# never sent to the host; under --delete (without --delete-excluded) excluded
-# paths are also left alone on the receiver
-DEPLOY_EXCLUDES := .git .claude .idea .DS_Store /local.mk
-# a stack's config/ is shared with its container, which keeps runtime state
-# there (apprise: store/, .scheduler.pid, *.guard): --delete never removes
-# anything under it on the host, while the repo's files still go in. A file
-# dropped from a config/ here has to be removed on the host by hand
-DEPLOY_KEEP := config/**
-# host state that must never be overwritten or deleted from here: .env, the
-# compose.override.yaml with host-specific mounts, the filters and the rendered
-# service configs (config/*.yml) are filled on the host, rclone rewrites
-# rclone.conf on token refresh. Excluded from sending and protected with an rsync 'P' filter
-# against --delete. secrets.pull/push below move exactly this set
-DEPLOY_PROTECT := .env compose.override.yaml config/rclone.conf config/*.filter config/*.yml config/*.yaml config/*.json
-
-# --no-owner --no-group: files land as the ssh user, config/ dirs keep the
-# uid the containers write with
-DEPLOY_RSYNC = rsync -av --delete --no-owner --no-group \
-	$(foreach e,$(DEPLOY_EXCLUDES),--exclude=$(e)) \
-	$(foreach p,$(DEPLOY_PROTECT),--exclude=$(p) --filter='P $(p)') \
-	$(foreach k,$(DEPLOY_KEEP),--filter='P $(k)') \
-	./ "$(DEPLOY_HOST):$(DEPLOY_PATH)/"
-
-.PHONY: deploy.diff
-deploy.diff: ## Preview deploy (rsync dry-run: what gets sent/deleted)
-	$(Deploy/Check)
-	$(DEPLOY_RSYNC) --dry-run
-
-.PHONY: deploy
-deploy: ## Sync the repo to DEPLOY_HOST:DEPLOY_PATH (host-only files protected)
-	$(Deploy/Check)
-	$(DEPLOY_RSYNC)
-
-.PHONY: networks
+.PHONY: deploy.init deploy.diff deploy networks
+deploy.init: ## Mark a verified, existing homelab deployment once (no rsync)
+deploy.diff: ## Preview updates and list host-only files kept by deploy (optional STACK=<stack>)
+deploy: ## Update the repo or STACK=<stack> on the host without pruning extra files
 networks: ## Create the shared docker networks on the host (idempotent)
-	$(Deploy/Check)
-	ssh $(DEPLOY_HOST) 'sh $(DEPLOY_PATH)/networks.sh'
+deploy.init deploy.diff deploy networks: | check.python
+	@$(REMOTE)
 
 
 ##@ Secrets (host-side files, gitignored here)
 
 
-# <stack>/.env, <stack>/compose.override.yaml (host-specific mounts), <stack>/config/*.filter
-# and <stack>/config/*.yml are copies of the same paths under
-# ~/.config/homelab/<stack>/ (dotfiles renders them from [data.homelab.*] in
-# its private toml), refreshed whenever the rendered one is newer; secrets.push
-# then ships them. Stacks without rendered files keep hand-written ones
-HOST_FILES := $(patsubst $(XDG_CONFIG_HOME)/homelab/%,%,$(wildcard $(XDG_CONFIG_HOME)/homelab/*/.env $(XDG_CONFIG_HOME)/homelab/*/compose.override.yaml $(XDG_CONFIG_HOME)/homelab/*/config/*.filter $(XDG_CONFIG_HOME)/homelab/*/config/*.yml $(XDG_CONFIG_HOME)/homelab/*/config/*.yaml $(XDG_CONFIG_HOME)/homelab/*/config/*.json))
-
-$(HOST_FILES): %: $(XDG_CONFIG_HOME)/homelab/%
-	cp "$<" "$@"
-
-# only the DEPLOY_PROTECT set, nothing else; the tree copy is the laptop's
-# backup of what the host holds (rclone.conf is rewritten there on token
-# refresh) and the seed for a new host
-SECRETS_RSYNC = rsync -av --no-owner --no-group --prune-empty-dirs \
-	--include='*/' $(foreach p,$(DEPLOY_PROTECT),--include='$(p)') --exclude='*'
-
-.PHONY: secrets.pull
-secrets.pull: ## Copy .env, rclone.conf, config/*.filter, config/*.yml of every stack from the host into the tree
-	$(Deploy/Check)
-	$(SECRETS_RSYNC) "$(DEPLOY_HOST):$(DEPLOY_PATH)/" ./
-
-# after the copy secrets-chown.sh gives every stack's .env and config/ to the
-# PUID:PGID its .env names, so a service running as that uid can read the 0600
-# files rsync just created as the ssh user
-.PHONY: secrets.push
-secrets.push: $(HOST_FILES) ## Copy them to the host (.env, filters and service configs from dotfiles, rclone.conf from the tree); never deletes
-	$(Deploy/Check)
-	$(SECRETS_RSYNC) --chmod=F600 ./ "$(DEPLOY_HOST):$(DEPLOY_PATH)/"
-	ssh $(DEPLOY_HOST) 'cd $(DEPLOY_PATH) && sh ./secrets-chown.sh'
+.PHONY: secrets.pull secrets.push secrets.seed-rclone
+secrets.pull: ## Fetch host files into profile state or the standalone checkout
+secrets.push: ## Send rendered stack settings (SECRETS_SOURCE=. for standalone setups)
+secrets.seed-rclone: ## Install a missing cloud-sync token once, never replace it
+secrets.pull secrets.push secrets.seed-rclone: | check.python
+	@$(REMOTE)
 
 
 ##@ Stacks (on the host)
 
 
-.PHONY: ps
-ps: ## docker compose ps of every stack
-	$(Deploy/Check)
-	ssh $(DEPLOY_HOST) 'for s in $(STACKS); do echo "== $$s"; (cd $(DEPLOY_PATH)/$$s && docker compose ps); done'
+.PHONY: deploy.images.diff deploy.images
+deploy.images.diff: ## Preview only the shared Komodo image helper for selected HOST stacks
+deploy.images: ## Transfer only the shared image helper to selected HOST stacks
+deploy.images.diff deploy.images: | check.python
+	@$(REMOTE)
 
-up.%: ## docker compose up -d <stack>, ARGS= passes extra flags
-	$(call Remote/Compose,$*,up -d $(ARGS))
+.PHONY: ps docker.usage komodo.plan komodo.import komodo.images
+ps: ## Show containers for configured stacks and report missing .env files
+docker.usage: ## Show writable layers and logs for all containers, largest first
+komodo.plan: ## Check existing HOST projects and preview missing Komodo resources
+komodo.import: ## Create missing Komodo stacks and procedures without deploying
+komodo.images: ## Enable reviewed image tag selection for existing HOST stacks without deploying
+ps docker.usage komodo.plan komodo.import komodo.images: | check.python
+	@$(REMOTE)
 
-down.%: ## docker compose down <stack>
-	$(call Remote/Compose,$*,down $(ARGS))
+# .PHONY takes literal names, so force these pattern rules via a prerequisite.
+.PHONY: FORCE
+FORCE:
 
-restart.%: ## docker compose restart <stack>
-	$(call Remote/Compose,$*,restart $(ARGS))
+up.%: FORCE | check.python ## docker compose up -d <stack>, ARGS= passes extra flags
+	@$(REMOTE)
 
-update.%: ## docker compose pull + up -d <stack>
-	$(call Remote/Compose,$*,pull && docker compose up -d)
+down.%: FORCE | check.python ## docker compose down <stack>
+	@$(REMOTE)
 
-logs.%: ## docker compose logs -f <stack>
-	$(call Remote/Compose,$*,logs -f --tail=200 $(ARGS))
+restart.%: FORCE | check.python ## docker compose restart <stack>
+	@$(REMOTE)
 
-compose.%: ## docker compose <ARGS> in <stack>, e.g. make compose.cloud-sync ARGS="config"
-	$(call Remote/Compose,$*,$(ARGS))
+update.%: FORCE | check.python ## docker compose pull + up -d <stack>
+	@$(REMOTE)
+
+logs.%: FORCE | check.python ## docker compose logs -f <stack>
+	@$(REMOTE)
+
+compose.%: FORCE | check.python ## docker compose <ARGS> in <stack>, e.g. make compose.cloud-sync ARGS="config"
+	@$(REMOTE)
 
 .PHONY: shell
-shell: ## ssh to the host
-	$(Deploy/Check)
-	ssh $(DEPLOY_HOST)
+shell: | check.python ## ssh to the host
+	@$(REMOTE)
+
+
+##@ Backups
+
+
+# Both entry points install the hook client before starting Backrest.
+.PHONY: up.backrest update.backrest
+up.backrest: ## Start Quiesce, install its client and start Backrest
+update.backrest: ## Pull both images and upgrade the idle Backrest stack
+up.backrest update.backrest: | check.python
+	@$(REMOTE)
+
+.PHONY: backup.validate
+backup.validate: ## Validate the plan locally with the published image, without Docker socket access
+	image=$$(docker compose -f backrest/compose.yaml --env-file backrest/.env.example config --images quiesce)
+	docker run --rm -i \
+		--network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+		"$$image" validate --config - --show-order < backrest/quiesce.yaml
+
+.PHONY: backup.preflight backup.configure
+backup.preflight: ## Read-only Backrest upgrade check, fails if a backup is due in under 30 minutes
+backup.configure: ## Configure direct appdata backups and add the optional cloud plan
+backup.preflight backup.configure: | check.python
+	@$(REMOTE)
 
 
 ##@ Lint
 
 
 .PHONY: lint
-lint: lint.compose lint.shellcheck lint.pre-commit ## Run all linters
+lint: lint.compose lint.shellcheck lint.ruff lint.pre-commit ## Run all linters
 
 .PHONY: lint.compose
 lint.compose: ## Validate every stack's compose.yaml against its .env.example
@@ -179,6 +238,29 @@ lint.shellcheck: ## Run shellcheck on the repo's shell scripts
 	find . -type d \( $(SHELLCHECK_EXCLUDE) \) -prune -o -type f -name '*.sh' \
 		-exec shellcheck --format=gcc {} +
 
+.PHONY: lint.ruff
+lint.ruff: ## Check Python syntax, style and imports
+	$(RUFF) check --no-cache --select E4,E7,E9,F,I,UP $(PYTHON_DIRS)
+	$(RUFF) format --no-cache --check $(PYTHON_DIRS)
+
 .PHONY: lint.pre-commit
 lint.pre-commit: ## Run the pre-commit hooks on every file
 	$(PRE_COMMIT) run --all-files $(ARGS)
+
+
+##@ Tests
+
+
+.PHONY: check.python
+check.python:
+ifeq ($(HOST),)
+	@$(CHECK_PYTHON)
+endif
+
+.PHONY: test
+test: | check.python
+test: ## Run offline deployment, Docker usage, Backrest, cloud sync, dump, rTorrent and Gatus tests
+	@for directory in $(TEST_DIRS); do
+		echo "== $$directory"
+		python3 -IB -m unittest discover -s "$$directory" -p 'test_*.py'
+	done

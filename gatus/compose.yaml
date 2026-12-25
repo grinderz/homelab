@@ -1,6 +1,6 @@
-# Uptime monitoring: gatus. What it watches is in config/config.yaml (rendered
-# by dotfiles from the private toml), alerts go through the notify stack,
-# cloud-sync reports heartbeats to it. See README.md.
+# Gatus reads checks from config/config.yaml in the deployed stack.
+# The homelab profile provides the checks. The notify stack handles alerts,
+# and cloud-sync sends heartbeats. See README.md.
 services:
   gatus:
     image: twinproduction/gatus:v5.38.0
@@ -13,7 +13,7 @@ services:
       - "${PORT:-8083}:8080"
     volumes:
       - ./config:/config:ro
-      - ${DATA_DIR}:/data
+      - ${DATA_DIR:?}:/data
     networks:
       - default
       - proxy

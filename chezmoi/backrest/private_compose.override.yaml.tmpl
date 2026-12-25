@@ -1,0 +1,16 @@
+# Read-only host sources for Backrest, keyed by host path.
+{{- with get .homelab "backrest_mounts" }}
+services:
+  backrest:
+    volumes:
+{{- range $host, $ctr := . }}
+      - type: bind
+        source: {{ $host | quote }}
+        target: {{ $ctr | quote }}
+        read_only: true
+        bind:
+          create_host_path: false
+{{- end }}
+{{- else }}
+services: {}
+{{- end }}

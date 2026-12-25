@@ -1,0 +1,16 @@
+# One read-only bind per extra disk. The label is displayed in the UI.
+{{- with get .homelab "beszel_extra_fs" }}
+services:
+  beszel-agent:
+    volumes:
+{{- range $label, $path := . }}
+      - type: bind
+        source: {{ $path | quote }}
+        target: {{ printf "/extra-filesystems/%s" $label | quote }}
+        read_only: true
+        bind:
+          create_host_path: false
+{{- end }}
+{{- else }}
+services: {}
+{{- end }}

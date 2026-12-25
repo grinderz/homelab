@@ -1,0 +1,22 @@
+# Periphery runs Compose at the same absolute paths as the Docker host.
+services:
+  periphery:
+    volumes:
+{{- range $stack := .homelab.komodo_stacks }}
+{{- $path := printf "%s/%s" $.homelab.deploy_path $stack }}
+      - type: bind
+        source: {{ $path | quote }}
+        target: {{ $path | quote }}
+        read_only: true
+        bind:
+          create_host_path: false
+{{- if eq $stack "backrest" }}
+      # Only the Quiesce client installation directory needs write access.
+      - type: bind
+        source: {{ printf "%s/bin" $path | quote }}
+        target: {{ printf "%s/bin" $path | quote }}
+        read_only: false
+        bind:
+          create_host_path: false
+{{- end }}
+{{- end }}

@@ -1,0 +1,9 @@
+{{- if not (get . "stackNames") }}{{ fail "Missing stackNames. Render through make config.check." }}{{ end }}
+{{- range $stack := .stackNames }}
+{{- if not (hasKey $.homelab (replace "-" "_" $stack)) }}
+{{ $stack }}
+{{- end }}
+{{- end }}
+{{- if not (get .homelab "komodo_stacks") }}
+komodo/config/stacks.yaml
+{{- end }}

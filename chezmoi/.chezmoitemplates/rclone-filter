@@ -1,0 +1,5 @@
+{{- $remote := trimSuffix ".filter" (base .chezmoi.targetFile) -}}
+# rclone --filter-from list for the {{ $remote }} remote.
+{{- range index .homelab.cloud_sync_filters $remote }}
+{{ . }}
+{{- end }}

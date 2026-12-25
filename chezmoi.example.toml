@@ -1,0 +1,294 @@
+# Copy to ~/sync/homelab/chezmoi.toml on the workstation. Review every
+# mount, SSH alias, UID, GID and port. Create the required directories and
+# password entries before following the new host instructions in README.md.
+# UTC keeps the dump and backup dates aligned. Replace 99:100 (Unraid)
+# with the correct ownership on other systems.
+# Use "make config.check HOST=nas" to test rendering without applying it.
+#
+# Tables merge recursively. Each host replaces a list in full. A stack
+# defined under defaults is enabled on every host that uses this file.
+# Keep host-specific credentials and deployment destinations out of defaults.
+[data.defaults]
+
+[data.defaults.beszel]
+PORT = 8090
+AGENT_PORT = 45876
+TZ = "UTC"
+ZONEINFO_DIR = "/usr/share/zoneinfo"
+
+[data.defaults.rtorrent]
+PUID = 99
+PGID = 100
+TZ = "UTC"
+WEB_BIND = "127.0.0.1"
+PORT = 81
+PEER_PORT = 51413
+# Keep all bulk data outside the appdata backup. The directories must exist.
+INCOMING_DIR = "/srv/torrents/incoming"
+DOWNLOADS_DIR = "/srv/torrents/downloads"
+TV_DIR = "/srv/torrents/completed/tv"
+MUSIC_DIR = "/srv/torrents/completed/music"
+EBOOK_DIR = "/srv/torrents/completed/ebook"
+ISO_DIR = "/srv/torrents/completed/iso"
+MOVIE_DIR = "/srv/torrents/completed/movie"
+SOFTWARE_DIR = "/srv/torrents/completed/software"
+ANIMATION_DIR = "/srv/torrents/completed/animation"
+NS_GAMES_DIR = "/srv/torrents/completed/ns-games"
+OLD_GAMES_DIR = "/srv/torrents/completed/old-games"
+MUSIC_LIB_DIR = "/srv/library/music"
+EBOOK_LIB_DIR = "/srv/library/books"
+TV_LIB_DIR = "/srv/library/tv"
+
+[data.hosts.nas]
+deploy_host = "nas-example"
+# Use a dedicated checkout below APPDATA_DIR. Keep writable data outside it.
+deploy_path = "/srv/appdata/homelab"
+# Optional, per host only. Expose selected active stacks to Periphery read-only,
+# except for the writable Quiesce client directory in backrest/bin.
+# komodo_stacks = ["backrest", "beszel", "cloud-sync", "gatus", "miniflux", "notify", "rtorrent"]
+# Optional image selection for a subset of the managed stacks above.
+# Use your own trusted public GitHub repository with a master branch.
+# komodo_images = { repo = "example/homelab", stacks = ["gatus", "notify", "cloud-sync", "beszel", "miniflux", "rtorrent"] }
+
+[data.hosts.nas.beszel]
+DATA_DIR = "/srv/appdata/beszel"
+# Start the hub alone first, then paste its public key from Add system.
+AGENT_KEY = ""
+
+[data.hosts.nas.beszel_extra_fs]
+# Use existing absolute directories. Quote labels containing spaces or '#'.
+backups = "/srv/backups"
+cloud = "/srv/cloud"
+
+[data.hosts.nas.rtorrent]
+# Create data/ and passwd/ here. Follow rtorrent/README.md for the web login.
+STATE_DIR = "/srv/appdata/rtorrent"
+
+[data.hosts.nas.miniflux]
+DATA_DIR = "/srv/appdata/miniflux/db"
+DUMP_DIR = "/srv/dumps/miniflux"
+DUMP_MARKER = ""
+DUMP_KEEP = 7
+PORT = 8094
+TZ = "UTC"
+DB_PASSWORD = "{{passp:homelab/nas/miniflux/db}}"
+# Only for the first start, set CREATE_ADMIN = 1 and replace the empty
+# ADMIN_PASSWORD with "{{passp:homelab/nas/miniflux/admin}}". Revert both after.
+CREATE_ADMIN = 0
+ADMIN_USERNAME = "admin"
+ADMIN_PASSWORD = ""
+
+[data.hosts.nas.notify]
+PORT = 8000
+APPRISE_WORKER_COUNT = 2
+PUID = 99
+PGID = 100
+
+# Each password entry contains a full Apprise URL on its first line.
+[[data.hosts.nas.notify_channels]]
+name = "primary"
+url = "{{passp:homelab/nas/notify/primary}}"
+tags = ["primary", "critical"]
+
+[[data.hosts.nas.notify_channels]]
+name = "fallback"
+url = "{{passp:homelab/nas/notify/fallback}}"
+tags = ["fallback", "critical"]
+
+[data.hosts.nas.cloud_sync]
+# rclone owns both trees. Keep them separate from each other and other
+# service data, including the restic repository and database dumps.
+DATA_DIR = "/srv/cloud"
+HISTORY_DIR = "/srv/cloud-history"
+PUID = 99
+PGID = 100
+TZ = "UTC"
+# Seed rclone.conf separately with both remotes. See cloud-sync/README.md.
+REMOTES = "yandex gdrive"
+INTERVAL = "6h"
+HISTORY_DAYS = 365
+SYNC_CHECKERS = 4
+SYNC_TPSLIMIT = 4
+HEARTBEAT_URL = "http://gatus:8080/api/v1/endpoints/cloud-sync_%s/external"
+HEARTBEAT_TOKEN = "{{passp:homelab/nas/gatus/token}}"
+NOTIFY_URL = "http://notify:8000/notify/homelab"
+NOTIFY_OK = ""
+
+[data.hosts.nas.cloud_sync_filters]
+# Optional rule lists keyed by a name from REMOTES. [] resets that filter.
+# If you remove gdrive from REMOTES, remove the gdrive key below too.
+# yandex = ["- /Some folder/**"]
+gdrive = []
+
+[data.hosts.nas.backrest]
+# Pre-create all four directories on the intended filesystems.
+APPDATA_DIR = "/srv/appdata"
+DATA_DIR = "/srv/appdata/backrest"
+CACHE_DIR = "/srv/appdata/backrest/cache"
+# Use a separate disk outside every source. Verify the mount before startup.
+REPO_DIR = "/srv/backups/restic"
+PORT = 9898
+TZ = "UTC"
+
+# Host source on the left, read-only path inside Backrest on the right.
+[data.hosts.nas.backrest_mounts]
+"/srv/dumps/miniflux" = "/userdata/appdata/miniflux/dumps"
+"/srv/cloud" = "/userdata/cloud"
+"/srv/cloud-history" = "/userdata/cloud-history"
+
+# Backrest uses the seed on first start. Configure Quiesce before the first
+# appdata snapshot with "make backup.configure HOST=nas" (backrest/README.md).
+[data.hosts.nas.backrest_seed]
+# Uncomment only to create a NEW repository on a verified disk.
+# auto_initialize = true
+host = "nas"
+repo_password = "{{passp:homelab/nas/backrest/repository}}"
+gatus_token = "{{passp:homelab/nas/gatus/token}}"
+
+[[data.hosts.nas.backrest_seed.plans]]
+id = "appdata"
+paths = ["/userdata/appdata", "/data/config.json"]
+# Allow time for the hourly Miniflux dump check after midnight.
+cron = "0 2 * * *"
+# Missing periods default to 7/4/6. An explicit zero stays zero.
+daily = 7
+weekly = 4
+monthly = 6
+
+[[data.hosts.nas.backrest_seed.plans]]
+id = "cloud"
+paths = ["/userdata/cloud", "/userdata/cloud-history"]
+cron = "0 7 * * *"
+daily = 7
+weekly = 4
+monthly = 6
+
+# Optional management UI. Omit this table on hosts without Komodo.
+# Pre-create the paths in komodo/README.md outside the deployment, other
+# service data and all Backrest sources, including backrest_mounts.
+[data.hosts.nas.komodo]
+DATA_DIR = "/srv/komodo/data"
+PERIPHERY_ROOT_DIRECTORY = "/srv/komodo/agent"
+WEB_BIND = "127.0.0.1"
+PORT = 9120
+KOMODO_HOST = "http://127.0.0.1:9120"
+TZ = "UTC"
+SERVER_NAME = "Local"
+ADMIN_USERNAME = "admin"
+DATABASE_PASSWORD = "{{passp:homelab/nas/komodo/database}}"
+ADMIN_PASSWORD = "{{passp:homelab/nas/komodo/admin}}"
+JWT_SECRET = "{{passp:homelab/nas/komodo/jwt}}"
+
+[data.hosts.nas.gatus]
+DATA_DIR = "/srv/appdata/gatus/data"
+PORT = 8083
+TZ = "UTC"
+
+[data.hosts.nas.gatus_monitor]
+# Use one random hex token for Gatus and both producers.
+token = "{{passp:homelab/nas/gatus/token}}"
+failure_threshold = 3
+success_threshold = 2
+
+[data.hosts.nas.gatus_monitor.doh]
+query_name = "example.com"
+timeout_ms = 6000
+
+[[data.hosts.nas.gatus_monitor.endpoints]]
+name = "miniflux"
+group = "apps"
+url = "http://miniflux:8080/healthcheck"
+failure_threshold = 5
+
+[[data.hosts.nas.gatus_monitor.endpoints]]
+name = "beszel"
+group = "apps"
+url = "tcp://beszel:8090"
+failure_threshold = 5
+
+[[data.hosts.nas.gatus_monitor.endpoints]]
+name = "backrest"
+group = "apps"
+url = "tcp://backrest:9898"
+
+[[data.hosts.nas.gatus_monitor.endpoints]]
+name = "notify"
+group = "apps"
+url = "http://notify:8000/status"
+
+# Optional. Use a Core address reachable from the Gatus container.
+# The loopback-only Komodo example is for an SSH tunnel, so leave this
+# commented until Core is reachable through a trusted network or proxy.
+# [[data.hosts.nas.gatus_monitor.endpoints]]
+# name = "komodo"
+# group = "apps"
+# url = "http://192.0.2.10:9120/version"
+# conditions = ["[STATUS] == 200", "len([BODY]) > 0"]
+
+# Gatus 5.38.0 uses HTTP/1.1. Both Yandex resolvers require HTTP/2
+# for DoH, so check ordinary DNS on those two IPs instead.
+[[data.hosts.nas.gatus_monitor.endpoints]]
+name = "yandex-dns-77.88.8.8"
+group = "internet"
+url = "77.88.8.8"
+dns = { query_name = "example.com", query_type = "A" }
+conditions = ["[DNS_RCODE] == NOERROR", "len([BODY]) > 0"]
+interval = "10m"
+
+[[data.hosts.nas.gatus_monitor.endpoints]]
+name = "yandex-dns-77.88.8.1"
+group = "internet"
+url = "77.88.8.1"
+dns = { query_name = "example.com", query_type = "A" }
+conditions = ["[DNS_RCODE] == NOERROR", "len([BODY]) > 0"]
+interval = "10m"
+
+# Each DoH address gets its own HTTPS endpoint and alert history.
+[[data.hosts.nas.gatus_monitor.endpoints]]
+name = "google-doh"
+group = "internet"
+doh = { provider = "google", ips = ["8.8.8.8", "8.8.4.4"] }
+interval = "10m"
+
+[[data.hosts.nas.gatus_monitor.endpoints]]
+name = "cloudflare-doh"
+group = "internet"
+doh = { provider = "cloudflare", ips = ["1.1.1.1", "1.0.0.1"] }
+interval = "10m"
+
+# Gatus builds the key as <group>_<name>. The example syncs every 6h.
+# Use "daily" for once-a-day reports, including cloud-sync if set to 24h.
+[[data.hosts.nas.gatus_monitor.external]]
+group = "cloud-sync"
+name = "yandex"
+heartbeat = "8h"
+
+[[data.hosts.nas.gatus_monitor.external]]
+group = "cloud-sync"
+name = "gdrive"
+heartbeat = "8h"
+
+[[data.hosts.nas.gatus_monitor.external]]
+group = "backrest"
+name = "nas-appdata"
+heartbeat = "daily"
+
+[[data.hosts.nas.gatus_monitor.external]]
+group = "backrest"
+name = "nas-cloud"
+heartbeat = "daily"
+
+# Uncomment this example to add a machine with just Beszel and rTorrent.
+# Adapt the paths and ownership on that machine, then select HOST=lab.
+# [data.hosts.lab]
+# deploy_host = "lab-example"
+# deploy_path = "/srv/appdata/homelab"
+#
+# [data.hosts.lab.beszel]
+# DATA_DIR = "/srv/appdata/beszel"
+# AGENT_KEY = ""
+#
+# [data.hosts.lab.rtorrent]
+# STATE_DIR = "/srv/appdata/rtorrent"
+# PUID = 1000
+# PGID = 1000

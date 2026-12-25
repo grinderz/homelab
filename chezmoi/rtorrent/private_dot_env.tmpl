@@ -1,0 +1,5 @@
+# WEB_BIND= explicitly selects Docker’s default host binding.
+# rtorrent settings from the selected host profile.
+{{- range $k, $v := .homelab.rtorrent }}
+{{ $k }}={{ $v }}
+{{- end }}
