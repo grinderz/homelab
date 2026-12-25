@@ -69,7 +69,7 @@ services:
     volumes:
       - { <<: *bind, source: "${DATA_DIR:?}/core-keys", target: /config/keys }
       - { <<: *bind, source: "${DATA_DIR:?}/agent-keys", target: /agent-keys, read_only: true }
-      - { <<: *bind, source: "${DATA_DIR:?}/backups", target: /backups }
+      - { <<: *bind, source: "${BACKUP_DIR:?}", target: /backups }
 
   periphery:
     image: ghcr.io/moghtech/komodo-periphery:2.4.0

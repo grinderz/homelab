@@ -499,6 +499,7 @@ class ProfileTransferTest(unittest.TestCase):
             + """
 [data.hosts.nas.komodo]
 DATA_DIR = "/srv/komodo/data"
+BACKUP_DIR = "/srv/db-dumps/komodo"
 PERIPHERY_ROOT_DIRECTORY = "/srv/komodo/agent"
 KOMODO_HOST = "http://example.invalid"
 DATABASE_PASSWORD = "synthetic-database"
