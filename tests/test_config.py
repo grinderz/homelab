@@ -1,5 +1,6 @@
 """Profile rendering with an isolated home, fake password store and no deployment."""
 
+import base64
 import json
 import os
 import runpy
@@ -211,6 +212,162 @@ class ProfileConfigTest(unittest.TestCase):
                         mount.get("read_only", False),
                         target not in ("/data", "/cache", "/repos/local"),
                     )
+
+    def admin_reader(self):
+        digest = base64.b64encode(b"$2b$12$" + b"A" * 53).decode()
+        self.reader(
+            "passp",
+            'if [ "$2" = "service/backrest/nas:9898" ]; then\n'
+            f"  printf '%s\\n' 'admin-secret' 'login: admin' 'passwordBcrypt: {digest}'\n"
+            "else\n  echo 'https://example.invalid/synthetic-token'\nfi",
+        )
+        return digest
+
+    def test_host_admin_only_sends_bcrypt_to_the_seed(self):
+        module = runpy.run_path(str(SCRIPT))
+        settings = module["profile"](self.config, "nas")
+        settings["backrest_seed"]["admin_entry"] = "service/backrest/nas:9898"
+        digest = self.admin_reader()
+        with patch.dict(os.environ, self.env, clear=True):
+            result = module["render"](settings, self.home, self.home)
+        auth = json.loads(result["backrest/config/config.json"]["contents"])["auth"]
+        self.assertEqual(
+            auth,
+            {"disabled": False, "users": [{"name": "admin", "passwordBcrypt": digest}]},
+        )
+        self.assertNotIn("admin-secret", str(result))
+        self.config.write_text(
+            EXAMPLE.read_text().replace(
+                "[data.defaults]",
+                '[data.defaults]\n[data.defaults.backrest_seed]\nadmin_entry = "shared"',
+            )
+        )
+        with self.assertRaisesRegex(SystemExit, "admin_entry"):
+            module["profile"](self.config, "nas")
+
+    def test_backrest_credentials_reject_invalid_entries_without_disclosure(self):
+        auth = runpy.run_path(str(ROOT / "scripts/backrest_auth.py"))
+        with patch.dict(os.environ, self.env, clear=True):
+            self.assertEqual(auth["curl_header"](), "")
+            os.environ["BACKREST_ADMIN_ENTRY"] = "service/backrest/nas:9898"
+            digest = self.admin_reader()
+            value = base64.b64encode(b"admin:admin-secret").decode()
+            self.assertEqual(auth["curl_header"](), f"Authorization: Basic {value}\n")
+            for login, encoded in (
+                ("other", digest),
+                ("admin", "!!"),
+                ("admin", "cGxhaW4="),
+            ):
+                self.reader(
+                    "passp",
+                    f"echo 'admin-secret\nlogin: {login}\npasswordBcrypt: {encoded}'",
+                )
+                with self.subTest(login=login), self.assertRaises(SystemExit) as caught:
+                    auth["curl_header"]()
+                self.assertNotIn("admin-secret", str(caught.exception))
+            for name in ("", "--help", "../entry", "/tmp/file"):
+                with (
+                    self.subTest(name=name),
+                    self.assertRaisesRegex(SystemExit, "admin_entry"),
+                ):
+                    auth["credentials"](name)
+
+    def test_backrest_admin_uses_the_same_store_as_the_passp_template(self):
+        auth = runpy.run_path(str(ROOT / "scripts/backrest_auth.py"))
+        digest = self.admin_reader()
+        entry = "service/backrest/nas:9898"
+        # Restrict lookups to these two fake executables, then remove passp.
+        isolated = {"HOME": str(self.home), "PATH": str(self.home)}
+        with patch.dict(os.environ, isolated, clear=True):
+            for reader in ("passp", "pass"):
+                if reader == "pass":
+                    (self.home / "passp").replace(self.home / "pass")
+                for store in (None, "", "/custom"):
+                    if store is not None:
+                        os.environ["PASSWORD_STORE_DIR"] = store
+                    else:
+                        os.environ.pop("PASSWORD_STORE_DIR", None)
+                    with (
+                        self.subTest(reader=reader, store=store),
+                        patch("subprocess.run", wraps=subprocess.run) as run,
+                    ):
+                        self.assertEqual(auth["credentials"](entry)[1], digest)
+                        self.assertEqual(
+                            run.call_args.args[0][0], str(self.home / reader)
+                        )
+                        env = run.call_args.kwargs["env"]
+                        expected = store
+                        if reader == "pass" and not store:
+                            expected = str(self.home / "sync/pass")
+                        self.assertEqual(env.get("PASSWORD_STORE_DIR"), expected)
+
+    def test_komodo_backups_require_explicit_host_consent_and_follow_storage(self):
+        module = runpy.run_path(str(SCRIPT))
+        self.config.write_text(
+            EXAMPLE.read_text().replace(
+                "[data.defaults]", "[data.defaults]\nbackrest_komodo = true"
+            )
+        )
+        settings = module["profile"](self.config, "nas")
+        self.assertNotIn("backrest_komodo", settings)
+        settings["backrest_komodo"] = True
+        settings["komodo"].update(DATA_DIR="/ssd/manager", BACKUP_DIR="/hdd/exports")
+        with self.assertRaisesRegex(SystemExit, "admin_entry"):
+            module["validate"](settings)
+        settings["backrest_seed"]["admin_entry"] = "service/backrest/nas:9898"
+        self.admin_reader()
+        module["validate"](settings)
+        with patch.dict(os.environ, self.env, clear=True):
+            output = module["render"](settings, self.home, self.home)
+        service = self.compose_config(
+            "backrest",
+            output["backrest/.env"]["contents"],
+            overlay=output["backrest/compose.override.yaml"]["contents"],
+        )["services"]["backrest"]
+        added = {
+            v["source"]: v["target"]
+            for v in service["volumes"]
+            if v.get("read_only")
+            and not v.get("bind", {}).get("create_host_path", True)
+            and v["target"].startswith("/userdata/komodo/")
+        }
+        self.assertEqual(
+            added,
+            {
+                "/ssd/manager/agent-keys": "/userdata/komodo/agent-keys",
+                "/hdd/exports": "/userdata/komodo/dumps",
+            },
+        )
+        seed = json.loads(output["backrest/config/config.json"]["contents"])
+        self.assertEqual(
+            seed["plans"][0]["paths"],
+            [
+                "/userdata/appdata",
+                "/data/config.json",
+                "/userdata/komodo/dumps",
+                "/userdata/komodo/agent-keys/periphery.key",
+            ],
+        )
+        self.assertEqual(
+            seed["plans"][1]["paths"], ["/userdata/cloud", "/userdata/cloud-history"]
+        )
+        self.assertNotIn("/ssd/manager/agent-keys", settings["backrest_mounts"])
+        for change in (
+            {"backrest_komodo": "false"},
+            {"backrest_mounts": {"/other": "/userdata/komodo"}},
+            {
+                "backrest_mounts": {
+                    "/other": "/userdata/komodo/agent-keys/periphery.key"
+                }
+            },
+            {"backrest_mounts": {"/ssd/manager": "/userdata/all"}},
+            {"backrest_mounts": {"/ssd/manager/core-keys": "/userdata/keys"}},
+        ):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                module["validate"](settings | change)
+        settings.pop("komodo")
+        with self.assertRaisesRegex(SystemExit, "backrest_komodo"):
+            module["validate"](settings)
 
     def test_backrest_initialization_requires_explicit_host_consent(self):
         module = runpy.run_path(str(SCRIPT))

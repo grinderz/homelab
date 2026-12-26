@@ -16,7 +16,17 @@ from urllib.parse import quote, urlsplit
 
 # The standalone entry point runs under python -I, just like deploy.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from backrest_plans import APPDATA, BASE_MOUNTS, CHECKOUT_MOUNTS, check_seed, overlaps
+from backrest_auth import seed_auth
+from backrest_plans import (
+    APPDATA,
+    BASE_MOUNTS,
+    CHECKOUT_MOUNTS,
+    KOMODO,
+    check_seed,
+    komodo_mounts,
+    overlaps,
+    with_komodo,
+)
 from komodo_check import IMAGES, QUIESCE_GUARD
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,14 +104,17 @@ def profile(path, name):
         # Never inherit a deployment destination from another host.
         server, directory = selected["deploy_host"], selected["deploy_path"]
         settings = merge(data.get("defaults", {}), selected)
-        # A shared default must never initialize a repository on another host.
+        # Privileged per-host options must never travel to a different host.
+        if "admin_entry" in data.get("defaults", {}).get("backrest_seed", {}):
+            raise SystemExit("Set backrest_seed.admin_entry on the selected host only")
         seed = settings.get("backrest_seed")
         if isinstance(seed, dict) and "auto_initialize" not in selected.get(
             "backrest_seed", {}
         ):
             seed.pop("auto_initialize", None)
-        # A shared default must never grant Periphery access to host stacks.
-        for field in ("komodo_stacks", "komodo_images"):
+        # Neither the agent's access to stacks nor Backrest's access to
+        # its identity may be granted by shared defaults.
+        for field in ("komodo_stacks", "komodo_images", "backrest_komodo"):
             if field not in selected:
                 settings.pop(field, None)
             else:
@@ -235,8 +248,11 @@ def extra_mounts(settings):
     sources = []
     for source, target in mounts.items():
         destination = host_directory(target, "backrest_mounts target", yaml=True)
-        if destination in targets or any(
-            destination.is_relative_to(root) for root in reserved
+        if (
+            destination in targets
+            or any(destination.is_relative_to(root) for root in reserved)
+            or settings.get("backrest_komodo")
+            and overlaps(destination, KOMODO)
         ):
             raise SystemExit(
                 "Use distinct backrest_mounts targets outside reserved paths"
@@ -287,7 +303,9 @@ def validate_storage(settings):
 
     # Read-only Backrest mounts can intentionally expose both cloud trees.
     protected.extend(extra_mounts(settings))
-    # Keep live MongoDB and keys out of Backrest sources and rclone mirrors.
+    # Check custom binds before adding the two narrowly scoped read-only
+    # sources. A custom mount must never expose the live DB or Core keys.
+    komodo_mounts(settings)
     for var, path in komodo.items():
         # Periphery uses the same path on the host and in the container.
         # Duplicate Compose targets can silently replace its key mount.
@@ -339,7 +357,7 @@ def validate(settings):
     validate_storage(settings)
     if "backrest" in enabled:
         try:
-            check_seed(settings)
+            check_seed(with_komodo(settings))
         except RuntimeError as err:
             raise SystemExit(str(err)) from None
         if not isinstance(
@@ -384,9 +402,10 @@ def backrest_reports(seed):
         {"group": "backrest", "name": f"{host}-{plan['id']}"} for plan in plans
     )
     return seed | {
+        "auth": seed_auth(seed),
         "plans": [
             plan | {"gatus_key": quote(key, safe="")} for plan, key in zip(plans, keys)
-        ]
+        ],
     }
 
 
@@ -587,6 +606,7 @@ def render(settings, destination, state, apply=False):
     if "gatus" in settings:
         settings = settings | {"gatus_monitor": gatus_monitor(settings)}
     if "backrest" in settings:
+        settings = with_komodo(settings)
         settings = settings | {
             "backrest_seed": backrest_reports(settings["backrest_seed"])
         }

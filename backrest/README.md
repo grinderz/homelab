@@ -62,17 +62,80 @@ the active plan is missing.
 For plans matching the seed by repository and plan ID, it also
 [enables warning notifications](#snapshot-notifications) on the stock
 failure hooks. It preserves schedules, repositories and custom actions.
-Keep the unauthenticated UI on a trusted network.
+
+## Built-in admin login
+
+Set `admin_entry = "homelab/nas/backrest/admin"` under
+`[data.hosts.nas.backrest_seed]`. Use the password-store entry name
+directly, without a `{{passp:...}}` wrapper. The entry must have the
+password on the first line and these two metadata lines.
+
+```text
+<password>
+login: admin
+passwordBcrypt: <Base64 of the bcrypt hash of the first line>
+```
+
+Generate the hash once per password. Backrest's
+[`HashPassword` API](https://github.com/garethgeorge/backrest/blob/v1.15.1/internal/api/authenticationhandler.go#L45-L51)
+returns the encoded value. The renderer checks the format and writes
+the hash to the seed. It cannot verify that the password matches. Use a
+nonempty password of at most 72 UTF-8 bytes. Omitting `admin_entry` disables
+authentication on a fresh install. Keep any unauthenticated UI isolated.
+
+On a trusted workstation with a terminal, use a running Backrest instance
+to generate the metadata line. Replace `nas-example` with its SSH alias.
+Enter the password at the hidden prompt. Only the encoded hash is printed.
+Keep that output private. This command leaves the account unchanged.
+
+```sh
+python3 -Ic 'import getpass, json
+p = getpass.getpass()
+if not 1 <= len(p.encode()) <= 72:
+    raise SystemExit("Check the password length")
+print(json.dumps({"value": p}))' |
+  ssh -T nas-example "docker exec -i backrest curl -q --noproxy '*' -fsS --max-time 20 \
+    -H 'Content-Type: application/json' --data-binary @- \
+    http://127.0.0.1:9898/v1.Authentication/HashPassword" |
+  python3 -Ic 'import json, sys; print("passwordBcrypt:", json.load(sys.stdin)["value"])'
+```
+
+For an **existing installation**, enable authentication for `admin` in
+Backrest with the same password before exposing any additional sources.
+Changing the seed or running `make backup.configure HOST=nas` leaves live
+accounts unchanged. In a private browser window, check that Backrest
+requires login and accepts the password. Verify API access with
+`make backup.preflight HOST=nas` before updating the stack.
+
+The `backup.preflight`, `backup.configure` and `update.backrest` targets
+read the password on the workstation and send a Basic authorization
+header over SSH to Backrest's local API.
+The server needs no plaintext password file. **HTTP does not encrypt
+browser logins or sessions.** Restrict HTTP to a trusted network or use
+an SSH tunnel or HTTPS.
+
+For standalone deployments, supply the entry name to these targets on
+the command line, e.g. `make backup.preflight BACKREST_ADMIN_ENTRY=homelab/nas/backrest/admin`.
+Managed hosts use the selected profile and ignore an inherited entry.
+
+To rotate a password, keep the current session open. Generate the new
+hash, change the live password in Backrest and verify the new login in a
+private window. Update the password and hash together in the password
+store. Apply and verify the profile, push the Backrest seed, then run
+`make backup.preflight HOST=nas`. An outdated password blocks the API
+checks. An outdated hash can leave a future fresh install using the old login.
 
 ## Plans
 
 Use a unique ID for every plan. Only `appdata` can include
 `/userdata/appdata`, its parents, subdirectories or other binds exposing
-the same data, including the Miniflux dumps. Keep cloud and flash sources
-separate. Managed profiles check the seed before rendering. The
-`backup.configure` command checks the running configuration and Docker
-binds before saving changes. These checks cover declared paths and visible
-binds. Verify host symlinks and physical mounts separately.
+the same data, including the Miniflux dumps. The [optional Komodo
+sources](#komodo-dumps-and-periphery-key) also belong to `appdata` alone.
+Keep cloud and flash sources separate. Managed profiles check the seed
+before rendering. The `backup.configure` command checks the running
+configuration and Docker binds before saving changes. These checks cover
+declared paths and visible binds. Verify host symlinks and physical
+mounts separately.
 
 Declare all sources in `paths`. The check inspects `backup_flags` and
 the selected repository's `flags` for every active plan, including a cloud
@@ -166,6 +229,77 @@ The `cloud` schedule and retention are independent of rclone's `HISTORY_DAYS`.
 On every run, the configuration command compares the standard cloud mounts
 with the current `cloud-sync` container. Keep the mirror, history and local
 restic repository in separate, non-overlapping directories.
+
+## Komodo dumps and Periphery key
+
+This option requires a host-specific `backrest_seed.admin_entry`.
+First [configure the admin login](#built-in-admin-login). Then set
+`backrest_komodo = true` for each participating host, for example under
+`[data.hosts.nas]`. The profile adds two read-only binds from
+Komodo and adds the following paths to the `appdata` seed. Leave these out
+of manual `backrest_mounts` and plan entries.
+
+| Komodo source | Path saved in the snapshot |
+| --- | --- |
+| `BACKUP_DIR` | `/userdata/komodo/dumps` |
+| `DATA_DIR/agent-keys` | `/userdata/komodo/agent-keys/periphery.key` |
+
+Mounting the directory lets Backrest see the new key after an atomic rename.
+Backrest can read the adjacent public keys, but only `periphery.key` goes
+into the snapshot. Keep the directory dedicated to the agent. Core keys,
+live MongoDB files and the parent share stay outside both binds. Restic
+reads the sources directly. Komodo stays online.
+
+Every `backup.configure` with this option needs Core, MongoDB and Periphery
+running. It checks the live binds, current key and newest completed dump.
+It rejects visible aliases of the live database and Core keys, missing
+nonempty collections listed in `COMPLETE` and exclusions matching those
+collection names, including collections currently at zero records.
+For on-demand Komodo, start it first. Scheduled snapshots read the
+mounted files even while Komodo is stopped.
+
+On an existing host managed by Komodo, verify a complete dump and choose a
+quiet [upgrade window](#upgrades-and-rollback). Apply the profile and
+transfer the Backrest settings from the workstation.
+
+```sh
+make config.diff HOST=nas
+make config.apply HOST=nas
+make config.verify HOST=nas
+make deploy.diff HOST=nas STACK=backrest
+make deploy HOST=nas STACK=backrest
+make secrets.push HOST=nas STACK=backrest
+make backup.preflight HOST=nas
+```
+
+If preflight passes, immediately run **Procedures → update-backrest** in
+Komodo. Once Backrest is healthy, run `make backup.configure HOST=nas` to
+update the active plan. The seed alone changes only new installations.
+
+Schedule the dump before `appdata` and rotate keys after both jobs.
+For example, dump at 01:00 and run `appdata` at 03:00. In the next
+[real snapshot](#first-appdata-snapshot), verify the dated folder's
+[`COMPLETE` marker and collections](../komodo/README.md#backups) and check
+that the only file under `agent-keys` is `periphery.key`. Keep the matching
+[recovery keys](../komodo/README.md#restore) separately.
+
+**A successful snapshot does not confirm a fresh Komodo export.** The
+collection checks run during configuration. Restic copies the dump tree,
+including interrupted folders. Monitor **Backup Core Database** separately
+and check timestamps and collection counts before restoring. Matching
+older keys remain in retained snapshots after a rotation.
+
+### Disable Komodo backups
+
+1. Between jobs, remove only the two paths listed above from the **live**
+   `appdata` plan in Backrest. Keep authentication enabled.
+2. Remove `backrest_komodo` from the host profile. Apply, verify and transfer
+   the Backrest files as above. Run preflight and recreate Backrest while
+   Komodo is still available. For stacks outside Komodo use
+   `make update.backrest HOST=nas`.
+3. Rerun `make backup.configure HOST=nas`. Verify the live plan and the
+   absence of the two binds before retiring Komodo. Existing snapshots
+   retain their contents according to the plan's retention policy.
 
 ## Direct appdata snapshots
 
@@ -286,6 +420,7 @@ before the next job. The UI's **Dry Run Backup** bypasses the saved flag check.
 | Miniflux `DATA_DIR` and optional logical dumps | `/userdata/appdata/miniflux/db/` and `/userdata/appdata/miniflux/dumps/` |
 | rTorrent session, ruTorrent profile and web logins | `/userdata/appdata/rtorrent/data/` and `/userdata/appdata/rtorrent/passwd/` |
 | Backrest active settings | `/data/config.json` |
+| [Optional Komodo backup](#komodo-dumps-and-periphery-key) | `/userdata/komodo/dumps/` and `/userdata/komodo/agent-keys/periphery.key` |
 
 For a [physical Miniflux restore](../miniflux/README.md#recovery), stop
 the stack and restore the entire contents of `db/` into an empty `DATA_DIR` with
@@ -473,6 +608,14 @@ automatic initialization in the running repository settings and remove
 the opt-in from the private profile to protect future restores. Pushing
 a new seed alone does not change the running setting.
 
+With the Komodo mounts present, the entrypoint checks the effective
+configuration before starting Backrest. A disabled login or missing
+`admin` blocks startup, even if the previous container passed preflight.
+For recovery from a snapshot taken before authentication was enabled,
+first restore Backrest on an isolated network with `backrest_komodo`
+omitted. Enable and verify the login, then [attach the Komodo sources](#komodo-dumps-and-periphery-key).
+Keep the recovered configuration and its repository credentials intact.
+
 On [Unraid](https://docs.unraid.net/unraid-os/using-unraid-to/manage-storage/shares/),
 a new top-level directory on an array disk or pool creates a user share
 with default settings. For both `REPO_DIR` and Miniflux's `DUMP_DIR`, check
@@ -491,6 +634,8 @@ Verify where the first snapshot and dump actually landed.
 2. Start the other stacks with their Compose names first. The plan needs
    Miniflux (including `db` and `db-dump`), rTorrent and Beszel. Configuration
    also checks Gatus mounts and, for the standard cloud plan, cloud-sync.
+   If `backrest_komodo` is enabled, start Komodo and verify a complete
+   dump first.
    Handle any [PostgreSQL major upgrade](../miniflux/README.md#major-postgresql-upgrades)
    separately before starting the new database image. Follow the
    [workstation requirements](../README.md#new-host). Run these commands
@@ -555,6 +700,10 @@ Verify where the first snapshot and dump actually landed.
 
 ### Upgrades and rollback
 
+On hosts with Komodo backup sources, confirm the target Backrest image
+supports `/backrest --validate-config` and includes `awk`. The startup
+check requires both, including when rolling back.
+
 Before updating a running pair, run this read-only check on the workstation.
 
 ```sh
@@ -572,6 +721,9 @@ Compare the pending count with the enabled schedules before and after the
 restart. For example, three plans plus prune and check give five pending
 jobs. An empty queue can pass when schedules are disabled. If a job is
 missing or overdue, inspect the queue in Backrest before proceeding.
+
+If `backrest_komodo` is enabled, keep all three Komodo services running
+for the post-upgrade `backup.configure` check.
 
 The workstation uses Python 3.14+.
 The host uses Bash, flock, tar, sha256sum, grep, wc and GNU date.

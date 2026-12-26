@@ -51,6 +51,310 @@ class PlanTest(unittest.TestCase):
             },
         }
 
+    def test_komodo_sources_follow_rotation_without_including_sibling_files(self):
+        dumps = "/userdata/komodo/dumps"
+        keys = "/userdata/komodo/agent-keys"
+        key = keys + "/periphery.key"
+        expected = {"/hdd/exports": dumps, "/ssd/agent-keys": keys}
+        reader = self.mounts["backrest"]
+        for src, dst in expected.items():
+            reader[dst] = {"Source": src, "RW": False, "Type": "bind"}
+
+        completed = dumps + "/2026-01-02_01-00-00/"
+        files = "\0".join(completed + f for f in ("COMPLETE", "Server.gz", "Stack.gz"))
+        with (
+            patch.object(configure, "check_komodo_binds"),
+            patch.object(configure, "docker", return_value=files.encode()) as probe,
+        ):
+            paths = configure.sources(self.mounts, self.pgdata, komodo=expected)
+            self.assertEqual(probe.call_args.args[0][-2:], [dumps, key])
+        plan = {"id": "appdata", "paths": [str(configure.APPDATA), configure.CONFIG]}
+        config = {"plans": [plan]}
+        configure.configure(config, paths)
+        configure.configure(config, paths)
+        self.assertEqual(
+            plan["paths"], [str(configure.APPDATA), configure.CONFIG, dumps, key]
+        )
+        for bad in (
+            plan | {"paths": plan["paths"] + [keys]},
+            plan | {"paths": plan["paths"] + [keys + "/core.pub"]},
+            plan | {"paths": plan["paths"] + ["/userdata/komodo"]},
+            plan | {"excludes": ["*.key"]},
+            plan | {"excludes": [dumps + "/*/Server.gz"]},
+            plan | {"excludes": ["*.gz"]},
+            plan | {"excludes": ["**/*.gz"]},
+            plan | {"excludes": ["Server.gz"]},
+            plan | {"excludes": ["COMPLETE"]},
+            plan | {"excludes": ["Stats.gz"]},
+        ):
+            before = deepcopy(bad)
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                configure.configure({"plans": [bad]}, paths)
+            self.assertEqual(bad, before)
+        for path in (dumps, keys, key, "/userdata/komodo"):
+            other = {"id": "other", "paths": [path]}
+            with self.subTest(path=path), self.assertRaises(RuntimeError):
+                configure.configure({"plans": [plan, other]}, paths)
+        with self.assertRaisesRegex(RuntimeError, "stale Komodo"):
+            configure.configure(config, configure.sources(self.mounts, self.pgdata))
+        for change in (
+            {keys: reader[keys] | {"RW": True}},
+            {dumps: reader[dumps] | {"Source": "/other"}},
+            {key: reader[keys]},
+            {"/userdata/all": reader[keys] | {"Source": "/ssd"}},
+            {"/userdata/appdata/manual-keys": reader[keys]},
+            {
+                "/userdata/appdata/manual-key": reader[keys]
+                | {"Source": "/ssd/agent-keys/periphery.key"}
+            },
+        ):
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                configure.komodo_sources(reader | change, expected)
+        with self.assertRaises(RuntimeError):
+            configure.komodo_sources({}, expected)
+
+    def test_unrelated_custom_komodo_path_survives_without_opt_in(self):
+        custom = "/userdata/komodo/project-files"
+        self.mounts["backrest"][custom] = {
+            "Source": "/srv/project-files",
+            "RW": False,
+            "Type": "bind",
+        }
+        paths = configure.sources(self.mounts, self.pgdata, komodo={})
+        base = [str(configure.APPDATA), configure.CONFIG]
+        for source in (custom, "/userdata/komodo", "/userdata"):
+            original = base + [source]
+            plan = {"id": "appdata", "paths": original.copy()}
+            with self.subTest(source=source):
+                configure.configure({"plans": [plan]}, paths)
+                self.assertEqual(plan["paths"], original)
+        for stale in (
+            configure.KOMODO_DUMPS,
+            configure.PERIPHERY_KEY,
+            configure.AGENT_KEYS,
+        ):
+            bad = {"id": "appdata", "paths": base + [str(stale)]}
+            with (
+                self.subTest(stale=stale),
+                self.assertRaisesRegex(RuntimeError, "stale Komodo"),
+            ):
+                configure.configure({"plans": [bad]}, paths)
+
+        self.mounts["backrest"][str(configure.KOMODO_DUMPS)] = {
+            "Source": "/disk/dumps",
+            "RW": False,
+            "Type": "bind",
+        }
+        paths = configure.sources(self.mounts, self.pgdata, komodo={})
+        plan = {"id": "appdata", "paths": base + ["/userdata"]}
+        with self.assertRaisesRegex(RuntimeError, "stale Komodo"):
+            configure.configure({"plans": [plan]}, paths)
+
+    def test_komodo_probe_checks_the_completed_dump_and_regular_key(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        dumps, key = root / "dumps", root / "periphery.key"
+        latest = dumps / "2026-01-02_01-00-00"
+        latest.mkdir(parents=True)
+        (dumps / "2026-01-03_01-00-00").mkdir()
+        expected = {
+            "/disk/dumps": str(configure.KOMODO_DUMPS),
+            "/ssd/keys": str(configure.AGENT_KEYS),
+        }
+        reader = {
+            dst: {"Type": "bind", "Source": src, "RW": False}
+            for src, dst in expected.items()
+        }
+
+        def execute(args):
+            return subprocess.check_output(
+                [*args[2:-2], dumps, key], stderr=subprocess.PIPE
+            )
+
+        def rejected(message):
+            with self.assertRaises(subprocess.CalledProcessError) as caught:
+                configure.komodo_sources(reader, expected)
+            self.assertIn(message, caught.exception.stderr.decode())
+
+        with (
+            patch.object(configure, "check_komodo_binds"),
+            patch.object(configure, "docker", execute),
+        ):
+            rejected("periphery.key")
+            key.write_text("test")
+            rejected("Backup Core Database")
+            marker = latest / "COMPLETE"
+            listing = "Server 1\nStack 1\nProcedure 3\nStats 2\nResourceSync 0"
+            marker.write_text(listing)
+            for file in (
+                latest / "Server.gz",
+                latest / "Stack.gz",
+                latest / "Procedure.gz",
+                dumps / "Stats.gz",
+            ):
+                rejected(file.name)
+                file.write_text("test")
+            files = configure.komodo_sources(reader, expected)
+            self.assertIn(latest / "Server.gz", files)
+            self.assertIn(latest / "ResourceSync.gz", files)
+            self.assertIn(dumps / "Stats.gz", files)
+            self.assertNotIn(latest / "Stats.gz", files)
+            (dumps / "Stats.gz").unlink()
+            marker.write_text("Server 1\nStats 0\n")
+            configure.komodo_sources(reader, expected)
+            marker.write_text("Server 1\n")
+            configure.komodo_sources(reader, expected)
+            (dumps / "Stats.gz").write_text("test")
+            paths = configure.sources(self.mounts, self.pgdata)
+            paths["komodo"] = files
+            plan = {
+                "id": "appdata",
+                "paths": [str(configure.APPDATA)],
+                "excludes": ["ResourceSync.gz"],
+            }
+            with self.assertRaisesRegex(RuntimeError, "ResourceSync"):
+                configure.configure({"plans": [plan]}, paths)
+
+            for bad in (
+                "Stack 1",
+                "Server 0",
+                "Server 1\nServer 2",
+                "Server 1\nStack",
+                "Server 1\nStack -1",
+                "Server 1\n../Stats 1",
+                "Server 1\nStack 1 extra",
+            ):
+                with self.subTest(marker=bad):
+                    marker.write_text(bad)
+                    rejected("COMPLETE")
+            marker.write_text(listing + "\n")
+            for file in (key, marker, latest / "Stack.gz", dumps / "Stats.gz"):
+                with self.subTest(file=file):
+                    contents = file.read_text()
+                    file.write_text("")
+                    rejected(file.name)
+                    file.unlink()
+                    file.symlink_to(latest / "Server.gz")
+                    rejected(file.name)
+                    file.unlink()
+                    file.write_text(contents)
+            (dumps / "2026-01-04_01-00-00").symlink_to(latest)
+            rejected("symlinked Komodo dump")
+
+    def test_komodo_must_match_the_active_containers(self):
+        def bind(source):
+            return {"Source": source, "Type": "bind"}
+
+        mounts = {
+            "core": {
+                "/backups": bind("/disk/dumps"),
+                "/agent-keys": bind("/ssd/agent-keys"),
+                "/config/keys": bind("/ssd/core-keys"),
+            },
+            "periphery": {"/config/keys": bind("/ssd/agent-keys")},
+            "mongo": {
+                "/data/db": bind("/ssd/mongo"),
+                "/data/db/journal": bind("/fast/journal"),
+                "/data/configdb": bind("/other/mongo-config"),
+            },
+        }
+        reader = {
+            str(configure.KOMODO_DUMPS): {"Source": "/disk/dumps", "RW": False},
+            str(configure.AGENT_KEYS): {"Source": "/ssd/agent-keys", "RW": False},
+        }
+        with (
+            patch.object(
+                configure,
+                "docker",
+                side_effect=lambda args, **kw: args[4].split("=")[-1],
+            ),
+            patch.object(
+                configure, "read_mounts", side_effect=lambda n: {n: mounts[n]}
+            ),
+        ):
+            configure.check_komodo_binds(reader)
+            for source in (
+                "/ssd/core-keys",
+                "/ssd/core-keys/core.key",
+                "/ssd/mongo",
+                "/fast/journal",
+                "/other/mongo-config",
+                "/other",
+            ):
+                extra = {"/userdata/appdata/manual": bind(source) | {"RW": False}}
+                with (
+                    self.subTest(source=source),
+                    self.assertRaisesRegex(RuntimeError, "Backrest exposes Komodo"),
+                ):
+                    configure.check_komodo_binds(reader | extra)
+            with patch.dict(mounts["mongo"], {"/data/db": {"Type": "volume"}}):
+                with self.assertRaisesRegex(RuntimeError, "mongo bind"):
+                    configure.check_komodo_binds(reader)
+            with patch.dict(mounts["core"], {"/agent-keys": bind("/old/keys")}):
+                with self.assertRaisesRegex(RuntimeError, "core"):
+                    configure.check_komodo_binds(reader)
+            mounts["periphery"]["/config/keys"]["Source"] = "/old/agent-keys"
+            with self.assertRaisesRegex(RuntimeError, "periphery"):
+                configure.check_komodo_binds(reader)
+
+    def test_live_config_must_actually_require_login(self):
+        configured = {"users": [{"name": "admin"}]}
+        configure.check_admin({"auth": configured})
+        for bad in (
+            {},
+            {"disabled": True},
+            configured | {"disabled": True},
+            {"users": [{"name": "other"}]},
+        ):
+            with self.subTest(auth=bad), self.assertRaisesRegex(RuntimeError, "admin"):
+                configure.check_admin({"auth": bad})
+
+    def test_configure_refuses_live_anonymous_access_before_plan_changes(self):
+        for entry, sources in (("admin/entry", ()), ("", configure.KOMODO_PATHS)):
+            with (
+                self.subTest(entry=entry),
+                patch.dict(
+                    configure.os.environ,
+                    {
+                        "DEPLOY_PATH": "/srv/lab",
+                        "BACKREST_ADMIN_ENTRY": entry,
+                        "KOMODO_BACKUP_MOUNTS": "{}",
+                    },
+                    clear=True,
+                ),
+                patch.object(configure.sys, "argv", ["configure.py", "stub"]),
+                patch.object(configure, "check_quiesce"),
+                patch.object(configure, "docker", return_value=self.pgdata),
+                patch.object(configure, "read_mounts", return_value=self.mounts),
+                patch.object(configure, "sources", return_value={"komodo": sources}),
+                patch.object(
+                    configure, "api", return_value={"auth": {"disabled": True}}
+                ) as api,
+                patch.object(configure, "configure") as apply,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "admin login"):
+                    configure.main()
+                api.assert_called_once_with("GetConfig", {})
+                apply.assert_not_called()
+
+    def test_api_sends_auth_and_config_only_in_stdin(self):
+        body = {"hooks": ['echo "a"\n', "sensitive-value"]}
+        header = "Authorization: Basic example-record"
+        with (
+            patch.object(configure, "curl_header", return_value=header + "\n"),
+            patch.object(configure, "docker", return_value="{}") as run,
+        ):
+            configure.api("SetConfig", body)
+        argv = run.call_args.args[0]
+        self.assertNotIn(header, str(argv))
+        self.assertNotIn("sensitive-value", str(argv))
+        self.assertIn("-i", argv)
+        self.assertIn("--config", argv)
+        request = dict(
+            line.split(" = ", 1) for line in run.call_args.kwargs["input"].splitlines()
+        )
+        self.assertEqual(json.loads(request["header"]), header)
+        self.assertEqual(json.loads(json.loads(request["data-binary"])), body)
+
     def test_custom_layout_and_nested_dump_bind(self):
         paths = configure.sources(self.mounts, self.pgdata)
         self.assertEqual(str(paths["db"]), "/userdata/appdata/pg16")

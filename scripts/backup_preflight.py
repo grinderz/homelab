@@ -6,6 +6,8 @@ import shlex
 import subprocess
 from pathlib import Path
 
+from backrest_auth import curl_header
+
 WINDOW_MS = 30 * 60 * 1000
 FINISHED = {
     "STATUS_SUCCESS",
@@ -71,15 +73,20 @@ def check_queue(raw, clock):
 
 def check(remote):
     root = shlex.quote(remote.root.rstrip("/"))
+    # Keep SSH stdin for curl. Only the public probe travels in the command.
+    probe = Path(__file__).with_name("backup-preflight.sh").read_text()
+    header = curl_header().encode("ascii")
+    args = ["bash", "-c", probe, "preflight"]
+    if header:
+        args.append("--require-auth")
     command = (
         f'root={root}; test ! -L "$root" && test ! -L "$root/backrest" '
-        '&& cd "$root/backrest" && exec bash -s'
+        f'&& cd "$root/backrest" && exec {shlex.join(args)}'
     )
-    probe = Path(__file__).with_name("backup-preflight.sh").read_bytes()
     try:
         result = subprocess.run(
             [*remote.ssh, remote.host, command],
-            input=probe,
+            input=header,
             capture_output=True,
             timeout=45,
         )

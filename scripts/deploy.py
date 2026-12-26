@@ -1,5 +1,6 @@
 """Workstation entry point for Make's remote commands and file transfers."""
 
+import json
 import os
 import re
 import shlex
@@ -400,6 +401,23 @@ def main(target):
     if stack is not None:
         require_stack(stack, stacks)
 
+    komodo_mounts = {}
+    if (
+        target in ("backup.preflight", "backup.configure", "update.backrest")
+        and remote.managed
+    ):
+        settings = compose_settings(remote)
+        seed = settings.get("backrest_seed", {})
+        entry = seed.get("admin_entry", "")
+        if "admin_entry" in seed and (not isinstance(entry, str) or not entry):
+            raise SystemExit("Set backrest_seed.admin_entry to a password-store entry")
+        # A previously deployed override may still contain the Komodo binds.
+        # Reject a missing entry before an anonymous preflight or image pull.
+        komodo_mounts = profile.komodo_mounts(settings)
+        if target == "backup.configure" and komodo_mounts:
+            profile.validate_storage(settings)
+        os.environ["BACKREST_ADMIN_ENTRY"] = entry
+
     if target in ("deploy", "deploy.diff", "deploy.init"):
         deploy(remote, target, stacks, stack)
     elif target in ("deploy.images", "deploy.images.diff"):
@@ -425,6 +443,7 @@ def main(target):
     elif target == "backup.configure":
         subprocess.run(
             [sys.executable, "-IB", "backrest/scripts/configure.py", *remote.ssh, host],
+            env=os.environ | {"KOMODO_BACKUP_MOUNTS": json.dumps(komodo_mounts)},
             check=True,
         )
     else:

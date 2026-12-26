@@ -3,6 +3,11 @@
 from pathlib import PurePosixPath
 
 APPDATA = PurePosixPath("/userdata/appdata")
+KOMODO = PurePosixPath("/userdata/komodo")
+KOMODO_DUMPS = KOMODO / "dumps"
+AGENT_KEYS = KOMODO / "agent-keys"
+PERIPHERY_KEY = AGENT_KEYS / "periphery.key"
+KOMODO_PATHS = (KOMODO_DUMPS, PERIPHERY_KEY)
 BASE_MOUNTS = {
     str(APPDATA): "APPDATA_DIR",
     "/data": "DATA_DIR",
@@ -14,6 +19,57 @@ CHECKOUT_MOUNTS = {"/seed": "config", "/opt/quiesce": "bin"}
 
 def overlaps(first, second):
     return first.is_relative_to(second) or second.is_relative_to(first)
+
+
+def komodo_mounts(settings):
+    """Derive both sources from Komodo. Never bind a key file replaced by rename."""
+    enabled = settings.get("backrest_komodo", False)
+    if not isinstance(enabled, bool):
+        raise SystemExit("Set backrest_komodo to true or false")
+    if not enabled:
+        return {}
+    komodo = settings.get("komodo")
+    if (
+        not settings.get("backrest")
+        or not isinstance(komodo, dict)
+        or not all(komodo.get(key) for key in ("BACKUP_DIR", "DATA_DIR"))
+    ):
+        raise SystemExit(
+            "Configure Backrest and Komodo before enabling backrest_komodo"
+        )
+    if not settings.get("backrest_seed", {}).get("admin_entry"):
+        raise SystemExit(
+            "Set backrest_seed.admin_entry before enabling backrest_komodo"
+        )
+    return {
+        str(PurePosixPath(komodo["BACKUP_DIR"])): str(KOMODO_DUMPS),
+        str(PurePosixPath(komodo["DATA_DIR"]) / "agent-keys"): str(AGENT_KEYS),
+    }
+
+
+def with_komodo(settings):
+    """Add the same two paths to the initial plan and the Backrest override."""
+    mounts = komodo_mounts(settings)
+    if not mounts:
+        return settings
+    seed = settings.get("backrest_seed")
+    plans = seed.get("plans") if isinstance(seed, dict) else None
+    if not isinstance(plans, list):
+        raise SystemExit("backrest_komodo requires an appdata plan")
+    plans = plans.copy()
+    for i, plan in enumerate(plans):
+        if isinstance(plan, dict) and plan.get("id") == "appdata":
+            paths = plan.get("paths")
+            if isinstance(paths, list):
+                extra = [str(p) for p in KOMODO_PATHS if str(p) not in paths]
+                plans[i] = plan | {"paths": paths + extra}
+            break
+    else:
+        raise SystemExit("backrest_komodo requires an appdata plan")
+    return settings | {
+        "backrest_mounts": settings.get("backrest_mounts", {}) | mounts,
+        "backrest_seed": seed | {"plans": plans},
+    }
 
 
 def mount_aliases(reader, locations):
@@ -41,6 +97,7 @@ def appdata_aliases(reader):
         target: info
         for target, info in reader.items()
         if PurePosixPath(target).is_relative_to(APPDATA)
+        or PurePosixPath(target) in (KOMODO_DUMPS, AGENT_KEYS)
     }
     return {APPDATA, *mount_aliases(reader, protected)}
 
@@ -70,6 +127,12 @@ def check_plans(plans, protected, *, seed=False):
         if name == "appdata":
             if APPDATA not in sources:
                 raise RuntimeError(f"The appdata plan must include {APPDATA}")
+            if AGENT_KEYS in protected and any(
+                overlaps(path, AGENT_KEYS) and path != PERIPHERY_KEY for path in sources
+            ):
+                raise RuntimeError(
+                    "Only periphery.key may be backed up from agent-keys"
+                )
             appdata = plan
         elif any(overlaps(path, root) for path in sources for root in protected):
             raise RuntimeError("Only the appdata plan may back up the appdata tree")

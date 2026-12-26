@@ -35,6 +35,52 @@ services:
           trap - EXIT
         fi
         test -f /data/config.json && test -s /data/config.json || exit 1
+        # A restore may select a different DATA_DIR than the running instance
+        # checked by preflight. Never start the scheduler or listener with the
+        # Komodo sources and an unauthenticated runtime config.
+        if [ -e /userdata/komodo/agent-keys ] || [ -e /userdata/komodo/dumps ]; then
+          # Backrest validates JSON and users but permits disabled auth.
+          # Inspect only the root auth object. Quoted hook text and nested
+          # schedule.disabled fields are unrelated. Reject ambiguous fields.
+          if ! /backrest --validate-config >/dev/null 2>&1 || ! LC_ALL=C awk '
+            function reject() { bad = 1; exit }
+            function token(t) {
+              if (prev == ":") {
+                if (depth == 1 && field == "\"auth\"") {
+                  if (seen++ || t != "{") reject()
+                  auth = 1
+                } else if (auth && depth == 2) {
+                  if (field == "\"disabled\"" && t != "false") reject()
+                  if (field == "\"users\"" && t == "[") users = 1
+                } else if (users && depth == 4 && field == "\"name\"" && t == "\"admin\"") {
+                  admin = 1
+                }
+              }
+              if (t == ":") {
+                field = prev
+                if ((depth == 1 || auth) && index(field, "\\")) reject()
+              }
+              if (t == "{" || t == "[") depth++
+              if (t == "}" || t == "]") {
+                depth--
+                if (depth == 2) users = 0
+                if (depth == 1) auth = 0
+              }
+              prev = t
+            }
+            {
+              line = $$0
+              while (match(line, /"([^"\\]|\\.)*"|[][{}:,]|[^][{}:,"[:space:]]+/)) {
+                token(substr(line, RSTART, RLENGTH))
+                line = substr(line, RSTART + RLENGTH)
+              }
+            }
+            END { exit (bad || !admin || depth != 0) }
+          ' /data/config.json; then
+            echo 'Restore a valid Backrest configuration with admin login before mounting Komodo sources.' >&2
+            exit 1
+          fi
+        fi
         exec /backrest
     ports:
       - "${PORT:-9898}:9898"
