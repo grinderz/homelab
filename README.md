@@ -153,8 +153,10 @@ variable to `config.apply` still writes files.** Use `config.diff` to preview.
 
 The first location follows `XDG_CONFIG_HOME`. The latter two follow
 `XDG_STATE_HOME`. Keep both bases separate. Repeat the checks and apply on
-each workstation. After rotating a password, verify the selected store,
-then render, apply and verify the host profile again before pushing it.
+each workstation. Changing a password used only on the workstation requires
+no action in homelab. When a host profile references the changed entry,
+check the selected store, then render, apply and verify the profile before
+pushing its settings.
 
 **Removing a stack from a profile** leaves existing files on disk.
 `config.diff` lists files outside the current render as `unmanaged`.
@@ -162,6 +164,25 @@ Review those files, move them outside the profile if appropriate, then
 verify again. Apply and push refuse unexpected files. Review server-side
 copies separately. In particular, an old rTorrent setting `WEB_BIND=`
 can still publish the UI on all interfaces.
+
+### Rotating the shared Gatus token
+
+The example profile uses one `passp` entry for `gatus_monitor.token`,
+`cloud_sync.HEARTBEAT_TOKEN` and `backrest_seed.gatus_token`.
+
+1. After changing the entry, run `make config.diff HOST=nas` **before**
+   `config.apply`. Expect changes to the Gatus checks, cloud-sync environment
+   and Backrest seed. This compares local files only.
+2. Between syncs and backups, apply and verify the profile. Run
+   `make secrets.push HOST=nas STACK=gatus` and repeat for `cloud-sync` and
+   `backrest`. Check that Gatus loaded the new settings. Recreate cloud-sync
+   with `make up.cloud-sync HOST=nas` or the [Komodo procedure](komodo/README.md#routine-updates-and-recovery)
+   `update-cloud-sync` for a managed stack.
+3. **Existing Backrest plans keep their old token.** In the Backrest UI,
+   replace the bearer token in both success and failure hooks for each
+   affected plan. Run [`make backup.configure HOST=nas`](backrest/README.md#plans)
+   before the next backup. It preserves the hook commands. Confirm the next
+   cloud-sync and Backrest reports arrive in [Gatus](gatus/README.md#checks).
 
 ### Migrating an existing workstation
 
