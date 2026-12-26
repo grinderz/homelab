@@ -24,8 +24,10 @@ Make always manages Komodo itself and delivers the application files.
   process, filesystem cache, health checks and the management services.
 - Keep all three Komodo directories private, persistent and separate from
   `DEPLOY_PATH`, other stacks' data, cloud mirrors, the restic repository
-  and every Backrest source, including `backrest_mounts`. The managed
-  profile checks path names. Check the actual mounts and aliases on the host.
+  and other Backrest sources, including `APPDATA_DIR` and manual
+  `backrest_mounts`. Use the [dedicated option](#backups) for Komodo.
+  The managed profile checks path names. Check the actual mounts and
+  aliases on the host.
   Keep the agent workspace clear of its container's `/config/keys` and
   Docker socket. Only Periphery needs access to the socket.
 
@@ -452,6 +454,11 @@ minute and keeps update history for 30 days. The agent has its own workspace.
 The agent also sees the selected project binds while it is running.
 Keep Komodo under Make so it can be recovered independently.
 
+With [Komodo backups in Backrest](../backrest/README.md#komodo-dumps-and-periphery-key),
+start the full Komodo stack before each `make backup.configure HOST=nas`.
+Backrest can still snapshot existing dumps while Core is stopped. Check
+the export time separately.
+
 The [first server](https://github.com/moghtech/komodo/blob/v2.4.0/bin/core/src/startup/mod.rs#L409-L415)
 keeps [Auto Prune enabled](https://github.com/moghtech/komodo/blob/v2.4.0/client/core/rs/src/entities/server.rs#L212-L218)
 by default. While connected, the daily job can [remove unused images](https://docs.docker.com/reference/cli/docker/image/prune/)
@@ -459,7 +466,8 @@ across the host, including pre-pulled and rollback tags without containers.
 Be prepared to pull them again. Review Core and Periphery major upgrades
 together even when Renovate opens separate pull requests.
 
-To retire Komodo, finish any operations, export the backup and keys, disable
+Before retiring Komodo, [disconnect its Backrest sources](../backrest/README.md#disable-komodo-backups)
+if enabled. Then finish any operations, export the backup and keys, disable
 host autostart and run `make down.komodo HOST=nas` before removing the
 profile section. Removing a table leaves deployed settings on the host.
 Review and retire the old credentials and files separately.
@@ -515,15 +523,27 @@ stability remain untested.
 
 Run **Backup Core Database** after changes when using Komodo on demand.
 New installations schedule it daily and retain 14 completed backups by
-default. The existing Backrest plan covers deployed settings. It does
-not copy Komodo dumps or keys or stop MongoDB.
+default. Backrest covers deployed settings by default. To include dumps
+and the local Periphery private key directly in `appdata`, enable
+[`backrest_komodo`](../backrest/README.md#komodo-dumps-and-periphery-key)
+on that host. MongoDB stays online. Keep Core keys outside Backrest.
 
-1. Copy the full dated folder from `BACKUP_DIR` to separate storage.
+For example, on Komodo 2.4.0 with `Europe/Istanbul`, run **Backup Core
+Database** at 01:00 and Backrest `appdata` at 03:00. In **Rotate Server
+Keys**, the cron expression `0 0 6 26 3,6,9,12 ?` runs at 06:00 on March,
+June, September and December 26. This is quarterly (90–92 days). It changes
+the Periphery identity. Until the next successful dump and snapshot, the
+last matching backup contains the previous identity. To shorten that gap,
+run both backups in order after the rotation, allowing for the usual
+`appdata` downtime.
+
+1. If using Backrest, verify the full dated folder in the snapshot.
+   Otherwise copy it from `BACKUP_DIR` to separate storage.
    Check its [COMPLETE marker](https://komo.do/docs/setup/backup#completion)
-   and compare the listed collections with the copied files. A folder with
+   and compare the listed collections with the saved files. A folder with
    only `STARTED` is incomplete. The optional latest `Stats.gz` lives one
-   level above the dated folders. Copy it alongside the dated folder before
-   the next backup replaces it if you need matching statistics.
+   level above the dated folders. Backrest includes it. For matching
+   statistics, snapshot or copy it before the next backup replaces it.
 2. Store the matching `DATA_DIR/core-keys` (especially `encryption.key` and
    `core.key`), `DATA_DIR/agent-keys` and
    [`PERIPHERY_ROOT_DIRECTORY/keys/core.pq`](https://komo.do/docs/setup/connect-servers#komodo-core-public-key)
@@ -545,8 +565,10 @@ Apply the profile, review and deploy the Komodo stack, then send its
 settings as in [Setup](#setup). Recreate only Core with
 `make up.komodo HOST=nas ARGS='--no-deps --wait core'`. Check the
 actual mount and run **Backup Core Database**. Verify the new completed
-dump includes the expected stacks and procedures before retiring the old
-copy. The new backup replaces the shared `Stats.gz`.
+dump includes the expected stacks and procedures. The new backup replaces
+the shared `Stats.gz`. If `backrest_komodo` is enabled,
+[refresh the Backrest binds](../backrest/README.md#komodo-dumps-and-periphery-key)
+and verify the next snapshot. Retire the old copy only after these checks.
 
 ### Restore
 
@@ -555,7 +577,21 @@ Use an isolated host and a fresh **empty** database. The
 and leaves unrelated ones in place. Restore the same stack versions, host
 settings, matching keys and a complete dated directory under
 `BACKUP_DIR`. Follow Setup through `secrets.push`. Leave Core and
-Periphery stopped. From the workstation, start only MongoDB and open a
+Periphery stopped.
+
+If only `core-keys/encryption.key`, `core-keys/core.key` and
+`agent-keys/periphery.key` survive, restore them under `DATA_DIR` on
+the isolated host. Use `km key compute --format json file:/path/to/key`
+on each identity key (`core.key` and `periphery.key`). Keep the output
+private. Save only Core's public part in both `core-keys/core.pub` and
+`agent-keys/core.pub`, and Periphery's in `agent-keys/periphery.pub`.
+Use Core's full `public.fingerprint` pair in
+`PERIPHERY_ROOT_DIRECTORY/keys/core.pq`. Before starting the agent,
+compare Periphery's full pair with its registration in the dump
+(`Server.info.public_key` and `Server.info.public_key_post_quantum`
+joined by a dot). If they differ, recover the key matching that dump.
+
+From the workstation, start only MongoDB and open a
 one-off shell in the Core image on the internal database network.
 
 ```sh

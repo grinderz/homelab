@@ -37,7 +37,19 @@ case "$*" in
     "exec $OWNER ls -A /var/lib/backup-hooks")
         printf '%s' "${TICKETS-}"; exit "${TICKET_CODE:-0}" ;;
     "top $OWNER -eo pid,comm") echo "$PROCESSES"; exit "${TOP_CODE:-0}" ;;
-    "exec $OWNER curl -q --noproxy * -fsS --max-time 20 -H Content-Type: application/json --data "'{"selector":{}}'" http://127.0.0.1:9898/v1.Backrest/GetOperations")
+    "exec $OWNER curl -q --noproxy * -sS --max-time 10 -o /dev/null -w %{http_code} -H Content-Type: application/json --data {} http://127.0.0.1:9898/v1.Backrest/GetConfig")
+        [[ ${AUTH:-} == yes ]] || exit 1
+        if IFS= read -r line; then exit 1; fi
+        printf '%s' "${ANONYMOUS_STATUS-401}"
+        exit "${ANONYMOUS_CODE:-0}" ;;
+    "exec -i $OWNER curl -q --noproxy * -fsS --max-time 20 --header @- -H Content-Type: application/json --data "'{"selector":{}}'" http://127.0.0.1:9898/v1.Backrest/GetOperations")
+        header=
+        IFS= read -r header || true
+        if [[ ${AUTH:-} == yes ]]; then
+            [[ $header == "Authorization: Basic cHJpdmF0ZS12YWx1ZQ==" ]] || exit 22
+        else
+            [[ -z $header ]] || exit 22
+        fi
         printf '%s' '{"operations":[]}'
         exit "${API_CODE:-0}" ;;
     *) echo "$*" >> "$HOME/unexpected"; exit 2 ;;
@@ -74,11 +86,15 @@ class PreflightTest(unittest.TestCase):
             PROCESSES="PID COMMAND\n10 backrest",
         )
 
-    def check(self, *, ok=False, **env):
+    def check(self, *, ok=False, header="", **env):
+        args = ["/bin/bash", "-c", SCRIPT.read_text(), "preflight"]
+        if header:
+            args.append("--require-auth")
         result = subprocess.run(
-            ["/bin/bash", SCRIPT],
+            args,
             cwd=self.stack,
             env=self.env | env,
+            input=header,
             capture_output=True,
             text=True,
             timeout=10,
@@ -87,7 +103,13 @@ class PreflightTest(unittest.TestCase):
         if unexpected.exists():
             self.fail(f"Unexpected Docker call: {unexpected.read_text()}")
         self.assertEqual(result.returncode == 0, ok, result)
-        for private in ("test-binary", "private-value", OWNER, GUARD):
+        for private in (
+            "test-binary",
+            "private-value",
+            "cHJpdmF0ZS12YWx1ZQ==",
+            OWNER,
+            GUARD,
+        ):
             self.assertNotIn(private, result.stdout + result.stderr)
         return result
 
@@ -100,6 +122,34 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(self.client.stat().st_ino, before.st_ino)
         self.assertEqual(self.client.stat().st_ctime_ns, before.st_ctime_ns)
         self.assertEqual(set(self.stack.rglob("*")), {self.client.parent, self.client})
+
+    def test_api_receives_header_over_stdin_and_rejects_bad_auth(self):
+        header = "Authorization: Basic cHJpdmF0ZS12YWx1ZQ==\n"
+        result = self.check(ok=True, header=header, AUTH="yes")
+        self.assertRegex(result.stdout, r'\x00{"operations":\[\]}\x00[0-9]+\x00\Z')
+        for value in ("", "Authorization: Basic wrong\n"):
+            result = self.check(header=value, AUTH="yes")
+            self.assertEqual(result.returncode, 22)
+            self.assertEqual(result.stdout.count("\x00"), 1)
+            self.assertEqual(
+                "Check the Backrest admin password" in result.stderr, bool(value)
+            )
+        result = self.check(header=header, AUTH="yes", API_CODE="22")
+        self.assertIn(
+            "Backrest preflight: Cannot read the operation queue", result.stderr
+        )
+        self.assertEqual(result.stdout.count("\x00"), 1)
+
+    def test_require_auth_stops_before_querying_queue_without_anonymous_401(self):
+        header = "Authorization: Basic cHJpdmF0ZS12YWx1ZQ==\n"
+        for status in ("", "200", "302", "403", "500", "401private-value"):
+            with self.subTest(status=status):
+                result = self.check(header=header, AUTH="yes", ANONYMOUS_STATUS=status)
+                self.assertIn("Expected HTTP 401", result.stderr)
+                self.assertNotIn("\x00", result.stdout)
+        result = self.check(header=header, AUTH="yes", ANONYMOUS_CODE="1")
+        self.assertIn("Cannot verify Backrest authentication", result.stderr)
+        self.assertNotIn("\x00", result.stdout)
 
     def test_rejects_a_concurrent_upgrade(self):
         lock = os.open(self.stack, os.O_RDONLY)

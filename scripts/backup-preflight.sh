@@ -7,7 +7,9 @@ fail() {
     exit 1
 }
 
-[[ $# == 0 ]] || fail 'Unexpected arguments.'
+[[ $# == 0 || ( $# == 1 && $1 == --require-auth ) ]] || fail 'Unexpected arguments.'
+# Reserve SSH stdin for the API call, including an empty header on first setup.
+exec 8<&0 </dev/null
 exec 9<.
 flock -n 9 || fail 'An upgrade is in progress.'
 
@@ -82,12 +84,28 @@ check_mounts
 check_client
 check_idle
 
+# A server with auth disabled also accepts requests with a Basic header.
+# Make sure anonymous access is denied before sending the credentials.
+if [[ ${1:-} == --require-auth ]]; then
+    status=$(docker exec "$owner" curl -q --noproxy '*' -sS --max-time 10 \
+        -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' \
+        http://127.0.0.1:9898/v1.Backrest/GetConfig) ||
+        fail 'Cannot verify Backrest authentication.'
+    [[ $status == 401 ]] || fail 'Expected HTTP 401 for anonymous Backrest access.'
+fi
+
 # Read the full queue while holding the same lock. A lastN filter can hide
 # a long-running job behind more recent operations. Finish with the Docker
 # host's time and a delimiter so a truncated clock cannot pass the check.
 printf '\0'
-docker exec "$owner" curl -q --noproxy '*' -fsS --max-time 20 \
+docker exec -i "$owner" curl -q --noproxy '*' -fsS --max-time 20 --header @- \
     -H 'Content-Type: application/json' --data '{"selector":{}}' \
-    http://127.0.0.1:9898/v1.Backrest/GetOperations
+    http://127.0.0.1:9898/v1.Backrest/GetOperations <&8 || {
+    code=$?
+    if [[ ${1:-} == --require-auth ]]; then
+        echo 'Backrest preflight: Cannot read the operation queue. Check the Backrest admin password and local API.' >&2
+    fi
+    exit "$code"
+}
 now=$(date +%s%3N)
 printf '\0%s\0' "$now"

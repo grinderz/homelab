@@ -49,6 +49,10 @@ deploy_path = "/srv/appdata/homelab"
 # Optional image selection for a subset of the managed stacks above.
 # Use your own trusted public GitHub repository with a master branch.
 # komodo_images = { repo = "example/homelab", stacks = ["gatus", "notify", "cloud-sync", "beszel", "miniflux", "rtorrent"] }
+# Optional, per host only. Include Komodo dumps and periphery.key in appdata.
+# Requires backrest_seed.admin_entry on this host and an active admin login.
+# Backrest reads BACKUP_DIR and DATA_DIR/agent-keys. Keep Core keys separately.
+# backrest_komodo = true
 
 [data.hosts.nas.beszel]
 DATA_DIR = "/srv/appdata/beszel"
@@ -141,6 +145,10 @@ TZ = "UTC"
 [data.hosts.nas.backrest_seed]
 # Uncomment only to create a NEW repository on a verified disk.
 # auto_initialize = true
+# Built-in login. Use the entry name directly. First line is the password,
+# followed by "login: admin" and "passwordBcrypt: <Base64 of its bcrypt hash>".
+# Enable the same login in an existing Backrest before adding the Komodo binds.
+# admin_entry = "homelab/nas/backrest/admin"
 host = "nas"
 repo_password = "{{passp:homelab/nas/backrest/repository}}"
 gatus_token = "{{passp:homelab/nas/gatus/token}}"
@@ -165,7 +173,7 @@ monthly = 6
 
 # Optional management UI. Omit this table on hosts without Komodo.
 # Pre-create the paths in komodo/README.md outside the deployment, other
-# service data and all Backrest sources, including backrest_mounts.
+# service data, APPDATA_DIR and manual backrest_mounts.
 [data.hosts.nas.komodo]
 DATA_DIR = "/srv/komodo/data"
 # Dedicated logical dumps on the backup disk, separate from MongoDB and keys.

@@ -11,9 +11,14 @@ from pathlib import Path, PurePosixPath
 
 # The workstation runs this entry point with Python's isolated mode.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from backrest_auth import curl_header
 from backrest_plans import (
+    AGENT_KEYS,
     APPDATA,
     CHECKOUT_MOUNTS,
+    KOMODO_DUMPS,
+    KOMODO_PATHS,
+    PERIPHERY_KEY,
     appdata_aliases,
     check_plans,
     mount_aliases,
@@ -41,22 +46,29 @@ def docker(args, **kwargs):
 
 
 def api(method, body):
+    # Keep both the Basic header and config (including sealed fields) off argv.
+    request = "data-binary = " + json.dumps(json.dumps(body)) + "\n"
+    if header := curl_header():
+        request += "header = " + json.dumps(header.rstrip("\n")) + "\n"
     response = docker(
         [
             "exec",
             "-i",
             "backrest",
             "curl",
+            "-q",
+            "--noproxy",
+            "*",
             "-fsS",
             "--max-time",
             "30",
             "-H",
             "Content-Type: application/json",
-            "--data-binary",
-            "@-",
-            "http://localhost:9898/v1.Backrest/" + method,
+            "--config",
+            "-",
+            "http://127.0.0.1:9898/v1.Backrest/" + method,
         ],
-        input=json.dumps(body),
+        input=request,
         text=True,
     )
     return json.loads(response)
@@ -246,6 +258,133 @@ def appdata_path(binds, source):
     return None
 
 
+def check_komodo_binds(reader):
+    """Verify the two shared trees and keep live Komodo state out of Backrest."""
+    for service, shared, private in (
+        (
+            "core",
+            {"/backups": KOMODO_DUMPS, "/agent-keys": AGENT_KEYS},
+            ("/config/keys",),
+        ),
+        ("periphery", {"/config/keys": AGENT_KEYS}, ()),
+        ("mongo", {}, ("/data/db", "/data/configdb")),
+    ):
+        names = docker(
+            [
+                "ps",
+                "--filter",
+                "label=com.docker.compose.project=komodo",
+                "--filter",
+                f"label=com.docker.compose.service={service}",
+                "--format",
+                "{{.Names}}",
+            ],
+            text=True,
+        ).split()
+        if len(names) != 1:
+            raise RuntimeError(f"Expected one running Komodo {service}")
+        name = names[0]
+        mounts = read_mounts(name)
+        mounts["backrest"] = reader
+        for target, root in shared.items():
+            check_tree(mounts, name, PurePosixPath(target), root)
+        for target in private:
+            # Inspect live binds, including submounts that can have unrelated
+            # sources. A stale Backrest override may differ from the profile.
+            if mounts[name].get(target, {}).get("Type") != "bind":
+                raise RuntimeError(f"Check the Komodo {service} bind at {target}")
+            locations = {
+                dest: info
+                for dest, info in mounts[name].items()
+                if PurePosixPath(dest).is_relative_to(target)
+            }
+            if aliases := mount_aliases(reader, locations):
+                raise RuntimeError(
+                    f"Backrest exposes Komodo {service}:{target} at {min(aliases)}"
+                )
+
+
+def komodo_sources(reader, expected):
+    """Check the latest completed dump and the current key without reading secrets."""
+    if not expected:
+        return ()
+    if set(expected.values()) != {str(KOMODO_DUMPS), str(AGENT_KEYS)}:
+        raise RuntimeError("Expected both Komodo backup mounts")
+    for source, target in expected.items():
+        mount = reader.get(target)
+        if (
+            not mount
+            or mount["Type"] != "bind"
+            or mount["RW"]
+            or PurePosixPath(mount["Source"]) != PurePosixPath(source)
+        ):
+            raise RuntimeError(f"Check the read-only Komodo mount at {target}")
+        for dest, other in reader.items():
+            if dest == target:
+                continue
+            if overlaps(PurePosixPath(dest), PurePosixPath(target)) or (
+                other.get("Type", "bind") == "bind"
+                and overlaps(PurePosixPath(source), PurePosixPath(other["Source"]))
+            ):
+                raise RuntimeError(f"Unexpected overlapping Komodo mount at {dest}")
+    check_komodo_binds(reader)
+    # A completed folder can coexist with a newer, interrupted backup.
+    # Check zero-count collection names against exclusions as well.
+    command = r"""
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+require_file() {
+    [ ! -L "$1" ] && [ -f "$1" ] && [ -s "$1" ] ||
+        fail "Check Komodo file $1. Expected a nonempty regular file, without symlinks."
+}
+require_file "$2"
+latest=
+for dir in "$1"/????-??-??_??-??-??; do
+    [ ! -L "$dir" ] || fail "Check symlinked Komodo dump directory $dir"
+    if [ -L "$dir/COMPLETE" ] || [ -e "$dir/COMPLETE" ]; then latest=$dir; fi
+done
+[ -n "$latest" ] || fail 'Run Backup Core Database before enabling Komodo snapshots'
+marker="$latest/COMPLETE"
+require_file "$marker"
+printf '%s\0' "$marker"
+invalid_marker() { fail "Check the collection list in $marker"; }
+seen=" "
+while read -r name count extra || [ -n "$name" ]; do
+    [ -n "$name" ] || continue
+    case "$name" in *[!A-Za-z0-9_]*) invalid_marker ;; esac
+    case "$count" in ''|*[!0-9]*) invalid_marker ;; esac
+    [ -z "$extra" ] || invalid_marker
+    case "$seen" in *" $name "*) invalid_marker ;; esac
+    seen="$seen$name "
+    f="$latest/$name.gz"
+    if [ "$name" = Stats ]; then f="$1/Stats.gz"; fi
+    if [ "$name" = Server ] && [ "$count" = 0 ]; then invalid_marker; fi
+    if [ "$count" != 0 ]; then require_file "$f"; fi
+    printf '%s\0' "$f"
+done < "$marker"
+case "$seen" in *" Server "*) ;; *) fail "Missing Server collection in $marker" ;; esac
+for f in "$latest"/*.gz; do
+    require_file "$f"
+    printf '%s\0' "$f"
+done
+if [ -L "$1/Stats.gz" ] || [ -e "$1/Stats.gz" ]; then require_file "$1/Stats.gz"; fi
+"""
+    files = docker(
+        [
+            "exec",
+            "backrest",
+            "sh",
+            "-ec",
+            command,
+            "check",
+            str(KOMODO_DUMPS),
+            str(PERIPHERY_KEY),
+        ]
+    )
+    required = {PurePosixPath(f) for f in files.decode().split("\0") if f}
+    required.add(KOMODO_DUMPS / "Stats.gz")
+    return (*KOMODO_PATHS, *sorted(required))
+
+
 def deployment_paths(mounts, binds, paths, deploy_path, check_files):
     # Docker selects containers by name, independently of Make's destination.
     # Compare host paths before translating the checkout into Backrest's view.
@@ -271,7 +410,7 @@ def deployment_paths(mounts, binds, paths, deploy_path, check_files):
     return tuple(root / file for file in files)
 
 
-def sources(mounts, pgdata, *, deploy_path=None, check_files=None):
+def sources(mounts, pgdata, *, deploy_path=None, check_files=None, komodo=None):
     """Translate Docker bind sources to the paths restic sees, including nested mounts."""
     binds, forbidden, private = appdata_mounts(mounts)
 
@@ -299,6 +438,7 @@ def sources(mounts, pgdata, *, deploy_path=None, check_files=None):
         raise RuntimeError("PGDATA must be inside a PostgreSQL bind mount")
     paths = {
         "appdata": appdata_aliases(mounts["backrest"]),
+        "komodo": komodo_sources(mounts["backrest"], komodo),
         "forbidden": forbidden,
         "db": resolve("miniflux-db", cluster),
         "dumps": resolve("miniflux-db-dump", "/dumps"),
@@ -336,6 +476,7 @@ def required_paths(paths):
     torrent = "A" * 40 + ".torrent"
     return (
         PurePosixPath(CONFIG),
+        *paths["komodo"],
         paths["config"] / "config.yaml",
         *paths["deployment"],
         *database_trees(paths["db"]),
@@ -811,7 +952,7 @@ def check_appdata_exclusions(config, plan, paths, excludes, lock):
     rules.extend((pattern, True) for pattern in plan.get("iexcludes", []))
     rules.extend(check_plan_flags(config, plan))
     session = lock.parent
-    protected = (*database_trees(paths["db"]), session)
+    protected = (*database_trees(paths["db"]), session, KOMODO_DUMPS)
     for path in required_paths(paths):
         for pattern, ignore_case in rules:
             if path == session and (
@@ -855,6 +996,16 @@ def appdata_hooks(hooks, migrated):
     return [end, *others, begin]
 
 
+def check_admin(config):
+    # A running instance ignores the seed. Basic credentials alone prove
+    # nothing when Backrest has disabled authentication.
+    auth = config.get("auth") or {}
+    if auth.get("disabled") or not any(
+        user.get("name") == "admin" for user in auth.get("users", [])
+    ):
+        raise RuntimeError("Enable the Backrest admin login before configuring backups")
+
+
 def configure(config, paths):
     plan = check_plans(config.get("plans"), paths["appdata"])
     if plan is None:
@@ -868,6 +1019,18 @@ def configure(config, paths):
             "Use a paths plan for Quiesce, without Backrest Docker actions"
         )
     sources = {PurePosixPath(path) for path in plan["paths"]}
+    if not paths["komodo"]:
+        # A parent like /userdata is valid without the generated mounts.
+        # A leftover mount would still pull its contents into that parent.
+        for root in (KOMODO_DUMPS, AGENT_KEYS):
+            mounted = root in paths["appdata"]
+            if any(
+                path.is_relative_to(root) or (mounted and root.is_relative_to(path))
+                for path in sources
+            ):
+                raise RuntimeError("Review stale Komodo paths in the appdata plan")
+    extra = [path for path in KOMODO_PATHS if paths["komodo"] and path not in sources]
+    sources.update(extra)
     hidden = runtime_exclusions(sources, paths)
     # Remove just the old preparation job's exclusions and freshness hook.
     hooks = plan.get("hooks", [])
@@ -880,13 +1043,14 @@ def configure(config, paths):
     hooks = appdata_hooks(hooks, migrated)
 
     # Leave the active plan untouched until all checks have passed.
+    plan["paths"].extend(map(str, extra))
     if PurePosixPath(CONFIG) not in sources:
         plan["paths"].append(CONFIG)
     plan["excludes"] = excludes
     plan["hooks"] = hooks
 
 
-if __name__ == "__main__":
+def main():
     if not sys.argv[1:] or not os.environ.get("DEPLOY_PATH"):
         raise SystemExit("Run make backup.configure from the repository root")
     check_quiesce()
@@ -899,8 +1063,11 @@ if __name__ == "__main__":
         pgdata,
         deploy_path=os.environ["DEPLOY_PATH"],
         check_files=check_deployed_files,
+        komodo=json.loads(os.environ.get("KOMODO_BACKUP_MOUNTS", "{}")),
     )
     config = api("GetConfig", {})
+    if os.environ.get("BACKREST_ADMIN_ENTRY") or paths["komodo"]:
+        check_admin(config)
     before = json.dumps(config, sort_keys=True)
     configure(config, paths)
     seed = json.loads(docker(["exec", "backrest", "cat", "/seed/config.json"]))
@@ -911,3 +1078,14 @@ if __name__ == "__main__":
         print("Updated Backrest plans")
     else:
         print("Backrest already configured")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as err:
+        # SSH and the file probes already wrote their diagnostic to stderr.
+        # Avoid dumping the entire remote command in a Python traceback.
+        raise SystemExit(err.returncode) from None
+    except RuntimeError as err:
+        raise SystemExit(str(err)) from None
