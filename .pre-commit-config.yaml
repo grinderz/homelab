@@ -38,7 +38,7 @@ repos:
 
   # a broken renovate.json silently stops the PRs
   - repo: https://github.com/renovatebot/pre-commit-hooks
-    rev: 45.44.5
+    rev: 45.54.5
     hooks:
       - id: renovate-config-validator
         # Reuse the validator's JSONata installation for the compound tag rule.
