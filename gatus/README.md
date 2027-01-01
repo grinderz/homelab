@@ -1,7 +1,7 @@
 # gatus
 
 [Gatus](https://github.com/TwiN/gatus) runs uptime checks and serves
-a status page. The `nas` profile in `~/sync/homelab/chezmoi.toml` defines
+a status page. The `nas` profile in `~/.config/homelab/source/chezmoi.toml` defines
 the checks in `[data.hosts.nas.gatus_monitor]`. The workstation renders
 `~/.config/homelab/hosts/nas/gatus/config/config.yaml`. The push reads it
 directly alongside `.env`, keeping LAN hosts and personal names out of

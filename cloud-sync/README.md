@@ -20,7 +20,7 @@ Layout on disk:
 ## Setup
 
 Run Make from the workstation repository root. The examples select
-profile `nas` in `~/sync/homelab/chezmoi.toml`. Use `HOST=nas` for every
+profile `nas` in `~/.config/homelab/source/chezmoi.toml`. Use `HOST=nas` for every
 host command. To manage files manually, set `SECRETS_SOURCE := .` in
 `local.mk`, prepare `cloud-sync/.env` from [the example](.env.example)
 and put any filters in `cloud-sync/config/`. Skip `config.*` and omit

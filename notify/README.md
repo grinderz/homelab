@@ -2,7 +2,7 @@
 
 The [Apprise API](https://github.com/caronc/apprise-api) gateway receives
 text and a tag, then sends the alert to channels carrying that tag.
-The `nas` profile in `~/sync/homelab/chezmoi.toml` defines each channel
+The `nas` profile in `~/.config/homelab/source/chezmoi.toml` defines each channel
 under `[[data.hosts.nas.notify_channels]]`. Adding Discord or email later
 takes one more channel entry.
 

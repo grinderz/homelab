@@ -31,7 +31,7 @@ class ImageTransferTest(unittest.TestCase):
             for base in (self.repo, self.remote):
                 (base / name).mkdir()
                 (base / name / "compose.yaml").write_text("services: {}\n")
-        self.config = self.home / "sync/homelab/chezmoi.toml"
+        self.config = Path(self.env["XDG_CONFIG_HOME"]) / "homelab/source/chezmoi.toml"
         self.config.parent.mkdir(parents=True)
         self.select("notify", "cloud-sync")
 

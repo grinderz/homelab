@@ -12,7 +12,8 @@ to the hub over ssh (the hub's key, `AGENT_KEY`).
 ## Setup
 
 Run Make from the workstation repository root. The examples use profile
-`nas` in `~/sync/homelab/chezmoi.toml`. Pass `HOST=nas` on each host command.
+`nas` in `~/.config/homelab/source/chezmoi.toml`. Pass `HOST=nas` on each
+host command.
 For a standalone installation, set `SECRETS_SOURCE := .` in `local.mk`,
 prepare `beszel/.env` from [the example](.env.example) and supply any
 Compose override there. Omit `HOST` and skip the `config.*` commands.
