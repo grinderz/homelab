@@ -11,7 +11,7 @@ x-zoneinfo: &zoneinfo
 
 services:
   beszel:
-    image: henrygd/beszel:0.21.2
+    image: henrygd/beszel:0.22.0
     container_name: beszel
     restart: unless-stopped
     environment:
@@ -31,7 +31,7 @@ services:
       retries: 3
 
   beszel-agent:
-    image: henrygd/beszel-agent:0.21.2
+    image: henrygd/beszel-agent:0.22.0
     container_name: beszel-agent
     restart: unless-stopped
     # host network: the agent reports the host's interfaces and listens on
