@@ -16,7 +16,7 @@ configuration. The local repository lives on a separate disk.
 ## How the config flows
 
 Run Make on the workstation from the repository root. The examples use
-profile `nas` in `~/sync/homelab/chezmoi.toml`. Keep shared settings in
+profile `nas` in `~/.config/homelab/source/chezmoi.toml`. Keep shared settings in
 `[data.defaults]`. Set `deploy_host` and `deploy_path` under
 `[data.hosts.nas]`, then use `HOST=nas` on each host
 command. For a standalone checkout, set `SECRETS_SOURCE := .` in `local.mk`,

@@ -61,9 +61,13 @@ class ProfileTransferTest(unittest.TestCase):
         for directory in ("scripts", "chezmoi"):
             shutil.copytree(ROOT / directory, self.repo / directory)
 
-        self.config = self.home / "sync/homelab/chezmoi.toml"
+        self.config = self.home / "private/chezmoi.toml"
         write(self.config, profile("nas", self.remote))
         self.legacy = Path(self.env["XDG_CONFIG_HOME"]) / "homelab"
+        self.legacy.mkdir(parents=True)
+        (self.legacy / "source").symlink_to(
+            self.config.parent, target_is_directory=True
+        )
         self.rendered = self.legacy / "hosts/nas"
         self.pulled = Path(self.env["XDG_STATE_HOME"]) / "homelab/hosts/nas/pulled"
 
@@ -429,6 +433,16 @@ class ProfileTransferTest(unittest.TestCase):
         self.make("secrets.push", "HOST=backup", "STACK=notify")
         self.assertIn("PORT=9000", (other / ENV).read_text())
         self.assertFalse((self.remote / ENV).exists())
+
+    def test_config_check_uses_default_source_for_missing_and_empty_xdg(self):
+        source = self.home / ".config/homelab/source"
+        source.parent.mkdir(parents=True)
+        (self.legacy / "source").rename(source)
+        del self.env["XDG_CONFIG_HOME"]
+        self.make("config.check", "HOST=nas")
+        self.env["XDG_CONFIG_HOME"] = ""
+        self.make("config.check", "HOST=nas")
+        self.assertEqual(list(self.config.parent.iterdir()), [self.config])
 
     def test_selected_private_config_drives_render_and_deployment(self):
         other = self.home / "other server"
@@ -948,12 +962,14 @@ url = "http://notify:8000"
         )
         write(self.rendered / ENV, "stale")
         write(self.rendered / CHANNELS, "stale")
-        self.make("secrets.push", "HOST=nas", ok=False)
+        result = self.make("secrets.push", "HOST=nas", ok=False)
+        self.assertIn("Profile differs", result.stderr)
         self.assertFalse((self.remote / ENV).exists())
         self.pulled.parent.mkdir(parents=True)
         self.pulled.symlink_to(self.rendered)
         write(self.remote / ENV, "live")
-        self.make("secrets.pull", "HOST=nas", ok=False)
+        result = self.make("secrets.pull", "HOST=nas", ok=False)
+        self.assertIn("Refusing a symlink", result.stderr)
         self.assertEqual((self.rendered / ENV).read_text(), "stale")
 
     def test_private_profile_inside_checkout_prevents_deploy(self):

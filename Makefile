@@ -16,9 +16,9 @@ SHELL := bash
 # Optional standalone settings and workstation SSH options. Never load the
 # former shared render automatically. A named profile owns its whole target.
 -include local.mk
-HOMELAB_CONFIG ?= $(HOME)/sync/homelab/chezmoi.toml
 XDG_CONFIG_HOME ?=
 XDG_STATE_HOME ?=
+HOMELAB_CONFIG ?= $(or $(XDG_CONFIG_HOME),$(HOME)/.config)/homelab/source/chezmoi.toml
 SECRETS_SOURCE ?=
 quote = '$(subst ','"'"',$(1))'
 CHECK_PYTHON := python3 -I -c 'import sys; sys.version_info >= (3, 14) or sys.exit("Python 3.14+ is required on the workstation")'

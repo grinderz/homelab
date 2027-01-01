@@ -57,7 +57,7 @@ completion handler. HTTPS certificate verification is enabled.
 ## Prepare
 
 Run Make from the workstation repository root. The examples select
-profile `nas` in `~/sync/homelab/chezmoi.toml`. Use `HOST=nas` for each
+profile `nas` in `~/.config/homelab/source/chezmoi.toml`. Use `HOST=nas` for each
 host command in this guide. For an existing installation, leave the old
 client running during preparation.
 

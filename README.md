@@ -89,18 +89,27 @@ there. It skips local copies of Apprise's `store/`, `.scheduler.pid` and
 
 ### Managed profiles
 
-Keep [the example](chezmoi.example.toml) in Git. Put a private copy at
-`~/sync/homelab/chezmoi.toml` on each trusted workstation. Use a separate
-Syncthing folder for this one file. Keep rendered files, state and actual
-credentials outside that folder. The example uses the profile name `nas`.
-Choose lowercase letters, digits, hyphens and underscores, starting with
-a letter or digit. Set `HOMELAB_CONFIG` to use another TOML location.
-Keep the private TOML outside the checkout so a deploy cannot transfer it.
+Make reads `$XDG_CONFIG_HOME/homelab/source/chezmoi.toml` for local
+rendering and deployment. An unset or empty `XDG_CONFIG_HOME` defaults to
+`~/.config`. Set `HOMELAB_CONFIG` to select a different TOML file. Keep
+[the example](chezmoi.example.toml) in Git and the private TOML outside
+the checkout so a deployment cannot transfer it.
 
-1. For a fresh installation, run `umask 077`, then
-   `mkdir -p "$HOME/sync/homelab"`. Wait for synchronization first.
-   Only if no file exists, copy the example with
-   `cp -n chezmoi.example.toml "$HOME/sync/homelab/chezmoi.toml"`.
+On trusted workstations with dotfiles, use a separate Syncthing folder
+for the TOML alone. Dotfiles links `~/.config/homelab/source` to
+`~/sync/homelab/` once the TOML exists. With a custom `XDG_CONFIG_HOME`,
+create the link under that base or set `HOMELAB_CONFIG`. Keep rendered
+files, state and credentials outside the synced folder. The example uses
+the profile name `nas`. Choose lowercase letters, digits, hyphens and
+underscores, starting with a letter or digit.
+
+1. For a fresh installation, run `umask 077`. With dotfiles, wait for
+   synchronization, then set `private="$HOME/sync/homelab"`. For a local
+   setup without dotfiles, use
+   `private="${XDG_CONFIG_HOME:-$HOME/.config}/homelab/source"`.
+   Run `mkdir -p "$private"`. Only if no file exists, copy the example
+   with `cp -n chezmoi.example.toml "$private/chezmoi.toml"`.
+   If using dotfiles, apply the link before running the profile commands.
 2. Set `deploy_host` (an SSH alias) and `deploy_path` under
    `[data.hosts.nas]`. Each profile must declare its own destination.
    The controller merges tables in `[data.defaults]` recursively and
@@ -186,7 +195,16 @@ The example profile uses one `passp` entry for `gatus_monitor.token`,
 
 ### Migrating an existing workstation
 
-Copy the former server settings into `[data.hosts.nas]`, preserving nested
+If you already use `~/sync/homelab/chezmoi.toml`, leave it in place.
+Check `make dotfiles.status` and run `make dotfiles.apply` in the dotfiles
+checkout. Verify that only `source` points into the synced directory.
+Keep `~/.config/homelab/` and `hosts/` as real local directories.
+Until the link exists, pass `HOMELAB_CONFIG="$HOME/sync/homelab/chezmoi.toml"`
+to Make. Run `make config.check HOST=nas` and `make config.diff HOST=nas`
+with your profile before applying any changes.
+
+For older workstations using shared desktop settings, copy the former
+server settings into `[data.hosts.nas]`, preserving nested
 tables and password references. Move the gateway channel list to
 `[[data.hosts.nas.notify_channels]]`. Keep the desktop client's URL in its
 own configuration. Check all profiles before retiring the previous private
@@ -195,7 +213,7 @@ unscoped renders are never selected automatically. Keep them available
 for comparison until the new files and permissions are verified. Then
 remove the obsolete local copies, including the former `config.mk`,
 after checking for any secrets that still need to be migrated. Keep
-the new `hosts/` directory intact.
+the new `hosts/` directory and the `source` link intact.
 
 ### Standalone checkout
 
